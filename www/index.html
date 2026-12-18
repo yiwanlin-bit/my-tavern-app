@@ -8,6 +8,20 @@
     <title>柏宝阁</title>
     <script type="module" crossorigin src="./assets/index-A1ZDAzq1.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-BIEgXBOH.css">
+    <style>
+      /* 仅保留 Windows 独立版需要的选项：隐藏手机状态栏、广告过滤、顶部留空、悬浮球、安卓桌面图标、安卓更新 */
+      .preference:has(#status-bar-hidden),
+      .preference:has(#ad-block),
+      .top-inset-preference,
+      .pref-group[aria-labelledby="group-bubble"],
+      .pref-group[aria-labelledby="group-launcher-icon"],
+      .pref-group[aria-labelledby="group-update"] {
+        display: none !important;
+      }
+      .shell {
+        padding-top: 44px !important;
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>

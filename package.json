@@ -1,11 +1,11 @@
 {
   "name": "tavern-shell",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "BaiBaoGe SillyTavern Windows Desktop Client",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win nsis"
+    "build:win": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {
     "electron": "^31.0.0",
