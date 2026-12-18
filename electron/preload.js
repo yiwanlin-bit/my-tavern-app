@@ -9,7 +9,7 @@ window.addEventListener('wheel', (e) => {
   }
 }, { passive: false });
 
-// 注入全局鸿蒙字体 & 左侧外置细栏安全留白样式
+// 注入全局鸿蒙字体（不再给 html 加 padding-left，彻底避免页面右侧文字被截断）
 function injectGlobalStyles() {
   if (document.getElementById('mellow-global-style')) return;
   const style = document.createElement('style');
@@ -26,15 +26,6 @@ function injectGlobalStyles() {
       font-family: 'HarmonyOS Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif !important;
       -webkit-font-smoothing: antialiased;
     }
-    html:not(.mellow-immersive) {
-      padding-left: 56px !important;
-      box-sizing: border-box !important;
-      transition: padding-left 0.25s cubic-bezier(0.2, 0, 0, 1);
-    }
-    html.mellow-immersive {
-      padding-left: 0 !important;
-      transition: padding-left 0.25s cubic-bezier(0.2, 0, 0, 1);
-    }
   `;
   (document.head || document.documentElement).appendChild(style);
 }
@@ -46,10 +37,6 @@ function parseRgb(str) {
   const a = m[4] === undefined ? 1 : parseFloat(m[4]);
   if (a < 0.1) return null;
   return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10) };
-}
-
-function rgbToHex({ r, g, b }) {
-  return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
 }
 
 function detectPageIsDark() {
@@ -85,7 +72,8 @@ async function mountDesktopUI() {
   const state = await ipcRenderer.invoke('get-ui-state');
   let themeMode = state.themeMode || 'auto';
   let isImmersive = !!state.isFullScreen;
-  let isExpanded = !!state.sidebarExpanded;
+  let isVisible = false;
+  let isExpanded = false;
   let isPinned = !!state.alwaysOnTop;
 
   const host = document.createElement('div');
@@ -113,7 +101,7 @@ async function mountDesktopUI() {
         --text: #e3e3e3;
         --muted: #9aa0a6;
         --kbd-bg: rgba(255, 255, 255, 0.08);
-        --shadow: 8px 0 28px rgba(0, 0, 0, 0.32);
+        --shadow: 8px 0 28px rgba(0, 0, 0, 0.28);
         --toast-bg: rgba(32, 33, 36, 0.92);
         --toast-text: #f1f3f4;
         font-family: 'HarmonyOS Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
@@ -122,31 +110,17 @@ async function mountDesktopUI() {
         box-sizing: border-box;
       }
 
-      /* 顶部可拖拽栏（避开左侧细栏与右上角原生窗口按钮） */
-      .drag-bar {
-        position: fixed;
-        top: 0;
-        left: var(--rail-w);
-        right: 138px;
-        height: 28px;
-        -webkit-app-region: drag;
-        pointer-events: auto;
-      }
-
-      /* 沉浸模式下的左侧隐形感应条 */
+      /* 左侧隐形感应条：平时完全隐藏侧边栏，鼠标移到左边缘自动滑出 */
       .edge-zone {
         position: fixed;
         top: 0;
         left: 0;
         bottom: 0;
         width: 8px;
-        pointer-events: none;
-      }
-      .edge-zone.active {
         pointer-events: auto;
       }
 
-      /* 外置常驻细栏 + 平滑展开侧边栏（仿 Gemini 风格） */
+      /* 悬浮抽屉式侧边栏（默认隐藏 -> 悬停显示 56px 图标细栏 -> 点击 ☰ 平滑展开至 264px） */
       .sidebar {
         position: fixed;
         top: 0;
@@ -162,23 +136,19 @@ async function mountDesktopUI() {
         overflow: hidden;
         user-select: none;
         pointer-events: auto;
+        transform: translateX(-100%);
         transition:
+          transform 0.22s cubic-bezier(0.2, 0, 0, 1),
           width 0.25s cubic-bezier(0.2, 0, 0, 1),
-          transform 0.25s cubic-bezier(0.2, 0, 0, 1),
-          box-shadow 0.25s ease,
+          box-shadow 0.22s ease,
           background-color 0.2s ease;
+      }
+      .sidebar.visible {
+        transform: translateX(0);
+        box-shadow: var(--shadow);
       }
       .sidebar.expanded {
         width: var(--expanded-w);
-        box-shadow: var(--shadow);
-      }
-      /* 全屏沉浸时自动隐藏外置细栏，悬停左边缘滑出 */
-      .sidebar.immersive-hidden {
-        transform: translateX(-100%);
-      }
-      .sidebar.immersive-hidden.peek {
-        transform: translateX(0);
-        box-shadow: var(--shadow);
       }
 
       .sidebar-header {
@@ -314,7 +284,6 @@ async function mountDesktopUI() {
         flex-shrink: 0;
       }
 
-      /* 展开后显示 inline 缩放与透明度控件 */
       .inline-panel {
         height: 0;
         opacity: 0;
@@ -382,7 +351,6 @@ async function mountDesktopUI() {
         padding-top: 4px;
       }
 
-      /* 展开状态显隐 */
       .sidebar.expanded .brand-wrap,
       .sidebar.expanded .item-label,
       .sidebar.expanded .shortcut {
@@ -399,7 +367,6 @@ async function mountDesktopUI() {
         margin-bottom: 4px;
       }
 
-      /* 极简底部 Toast 提示 */
       .toast {
         position: fixed;
         left: 50%;
@@ -423,15 +390,14 @@ async function mountDesktopUI() {
       }
     </style>
 
-    <div class="drag-bar"></div>
     <div class="edge-zone" id="edge-zone"></div>
 
-    <aside class="sidebar ${isExpanded ? 'expanded' : ''}" id="sidebar">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <button class="icon-btn" id="btn-toggle" title="展开/收起侧边栏 (Ctrl+B)">${ICONS.menu}</button>
         <div class="brand-wrap">
           <span class="brand-name">Mellow</span>
-          <span class="brand-ver">v${state.appVersion || '1.4.0'}</span>
+          <span class="brand-ver">v${state.appVersion || '1.4.1'}</span>
         </div>
       </div>
 
@@ -551,7 +517,6 @@ async function mountDesktopUI() {
       host.style.setProperty('--shadow', '8px 0 28px rgba(0, 0, 0, 0.35)');
       themeIconEl.innerHTML = ICONS.sun;
       themeLabelEl.textContent = '浅色模式';
-      ipcRenderer.invoke('sync-titlebar-theme', { bgColor: '#1e1f20', textColor: '#e3e3e3' });
     } else {
       host.style.setProperty('--sidebar-bg', '#f4f3ef');
       host.style.setProperty('--sidebar-border', 'rgba(0, 0, 0, 0.08)');
@@ -561,26 +526,47 @@ async function mountDesktopUI() {
       host.style.setProperty('--text', '#1f1f1f');
       host.style.setProperty('--muted', '#6e6d68');
       host.style.setProperty('--kbd-bg', 'rgba(0, 0, 0, 0.06)');
-      host.style.setProperty('--shadow', '8px 0 28px rgba(0, 0, 0, 0.12)');
+      host.style.setProperty('--shadow', '8px 0 28px rgba(0, 0, 0, 0.14)');
       themeIconEl.innerHTML = ICONS.moon;
       themeLabelEl.textContent = '深色模式';
-      ipcRenderer.invoke('sync-titlebar-theme', { bgColor: '#f4f3ef', textColor: '#1f1f1f' });
     }
   }
 
-  function setSidebarExpanded(next) {
-    isExpanded = !!next;
-    sidebar.classList.toggle('expanded', isExpanded);
-    ipcRenderer.invoke('save-sidebar-state', isExpanded);
+  let hideTimer = null;
+  function showSidebar(expand = false) {
+    if (hideTimer) clearTimeout(hideTimer);
+    applyThemeVisuals();
+    isVisible = true;
+    sidebar.classList.add('visible');
+    if (expand) {
+      isExpanded = true;
+      sidebar.classList.add('expanded');
+    }
   }
+
+  function hideSidebar() {
+    isVisible = false;
+    isExpanded = false;
+    sidebar.classList.remove('visible');
+    sidebar.classList.remove('expanded');
+  }
+
+  function scheduleHide() {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      hideSidebar();
+    }, 240);
+  }
+
+  edgeZone.addEventListener('mouseenter', () => showSidebar(false));
+  sidebar.addEventListener('mouseenter', () => {
+    if (hideTimer) clearTimeout(hideTimer);
+  });
+  sidebar.addEventListener('mouseleave', scheduleHide);
 
   function applyImmersiveUI(active, notify = false) {
     isImmersive = !!active;
-    document.documentElement.classList.toggle('mellow-immersive', isImmersive);
-    sidebar.classList.toggle('immersive-hidden', isImmersive);
-    edgeZone.classList.toggle('active', isImmersive);
     immersiveBtn.classList.toggle('active', isImmersive);
-    if (!isImmersive) sidebar.classList.remove('peek');
     if (notify) {
       showToast(isImmersive ? '已进入全屏沉浸（按 F11 退出）' : '已退出全屏沉浸');
     }
@@ -594,34 +580,32 @@ async function mountDesktopUI() {
     showToast(themeMode === 'dark' ? '已切换至深色侧边栏' : '已切换至浅色侧边栏');
   }
 
-  // 沉浸模式边缘悬停唤出侧边栏
-  let peekTimer = null;
-  edgeZone.addEventListener('mouseenter', () => {
-    if (!isImmersive) return;
-    if (peekTimer) clearTimeout(peekTimer);
-    sidebar.classList.add('peek');
-  });
-  sidebar.addEventListener('mouseenter', () => {
-    if (peekTimer) clearTimeout(peekTimer);
-  });
-  sidebar.addEventListener('mouseleave', () => {
-    if (!isImmersive) return;
-    peekTimer = setTimeout(() => sidebar.classList.remove('peek'), 220);
-  });
-
   // 按钮点击事件
-  shadow.getElementById('btn-toggle').onclick = () => setSidebarExpanded(!isExpanded);
-  shadow.getElementById('btn-home').onclick = () => ipcRenderer.invoke('go-home');
-  shadow.getElementById('btn-reload').onclick = () => ipcRenderer.invoke('reload-page');
-  immersiveBtn.onclick = () => ipcRenderer.invoke('toggle-immersive');
+  shadow.getElementById('btn-toggle').onclick = () => {
+    if (!isVisible) {
+      showSidebar(true);
+    } else {
+      isExpanded = !isExpanded;
+      sidebar.classList.toggle('expanded', isExpanded);
+    }
+  };
+  shadow.getElementById('btn-home').onclick = () => { hideSidebar(); ipcRenderer.invoke('go-home'); };
+  shadow.getElementById('btn-reload').onclick = () => { hideSidebar(); ipcRenderer.invoke('reload-page'); };
+  immersiveBtn.onclick = () => { hideSidebar(); ipcRenderer.invoke('toggle-immersive'); };
   shadow.getElementById('btn-theme').onclick = () => toggleThemeManual();
   pinBtn.onclick = () => ipcRenderer.invoke('toggle-always-on-top');
 
   shadow.getElementById('btn-zoom-row').onclick = () => {
-    if (!isExpanded) setSidebarExpanded(true);
+    if (!isExpanded) {
+      isExpanded = true;
+      sidebar.classList.add('expanded');
+    }
   };
   shadow.getElementById('btn-opacity-row').onclick = () => {
-    if (!isExpanded) setSidebarExpanded(true);
+    if (!isExpanded) {
+      isExpanded = true;
+      sidebar.classList.add('expanded');
+    }
   };
 
   shadow.getElementById('btn-z-in').onclick = () => ipcRenderer.invoke('zoom-delta', 0.1);
@@ -640,16 +624,23 @@ async function mountDesktopUI() {
   };
 
   shadow.getElementById('btn-cache').onclick = async () => {
+    hideSidebar();
     showToast('正在清除缓存...');
     await ipcRenderer.invoke('clear-cache');
   };
 
-  shadow.getElementById('btn-update').onclick = () => ipcRenderer.invoke('check-update');
-  shadow.getElementById('btn-hide').onclick = () => ipcRenderer.invoke('hide-to-tray');
+  shadow.getElementById('btn-update').onclick = () => { hideSidebar(); ipcRenderer.invoke('check-update'); };
+  shadow.getElementById('btn-hide').onclick = () => { hideSidebar(); ipcRenderer.invoke('hide-to-tray'); };
   shadow.getElementById('btn-quit').onclick = () => ipcRenderer.invoke('quit-app');
 
-  // 监听主进程快捷键广播，实时更新界面和 Toast
-  ipcRenderer.on('toggle-sidebar', () => setSidebarExpanded(!isExpanded));
+  // 监听主进程快捷键广播
+  ipcRenderer.on('toggle-sidebar', () => {
+    if (isVisible && isExpanded) {
+      hideSidebar();
+    } else {
+      showSidebar(true);
+    }
+  });
   ipcRenderer.on('toggle-theme', () => toggleThemeManual());
   ipcRenderer.on('immersive-changed', (_e, active) => applyImmersiveUI(active, true));
   ipcRenderer.on('pin-updated', (_e, pinned) => {
@@ -670,7 +661,6 @@ async function mountDesktopUI() {
   });
   ipcRenderer.on('toast', (_e, msg) => showToast(msg));
 
-  // 初始化状态与主题同步
   applyImmersiveUI(isImmersive, false);
   applyThemeVisuals();
   setTimeout(applyThemeVisuals, 200);

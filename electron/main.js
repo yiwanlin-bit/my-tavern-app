@@ -262,12 +262,7 @@ function createWindow() {
     title: 'Mellow',
     resizable: true,
     autoHideMenuBar: true,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#1e1f20',
-      symbolColor: '#e3e3e3',
-      height: 28
-    },
+    frame: true,
     backgroundColor: '#131314',
     opacity: typeof cfg.opacity === 'number' ? cfg.opacity : 1.0,
     alwaysOnTop: !!cfg.alwaysOnTop,
