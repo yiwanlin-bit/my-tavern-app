@@ -9,7 +9,7 @@ window.addEventListener('wheel', (e) => {
   }
 }, { passive: false });
 
-// 注入全局鸿蒙字体（不再给 html 加 padding-left，彻底避免页面右侧文字被截断）
+// 注入全局鸿蒙字体
 function injectGlobalStyles() {
   if (document.getElementById('mellow-global-style')) return;
   const style = document.createElement('style');
@@ -30,29 +30,12 @@ function injectGlobalStyles() {
   (document.head || document.documentElement).appendChild(style);
 }
 
-function parseRgb(str) {
-  if (!str) return null;
-  const m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
-  if (!m) return null;
-  const a = m[4] === undefined ? 1 : parseFloat(m[4]);
-  if (a < 0.1) return null;
-  return { r: parseInt(m[1], 10), g: parseInt(m[2], 10), b: parseInt(m[3], 10) };
-}
-
-function detectPageIsDark() {
-  const bodyBg = parseRgb(getComputedStyle(document.body || document.documentElement).backgroundColor);
-  const htmlBg = parseRgb(getComputedStyle(document.documentElement).backgroundColor);
-  const bg = bodyBg || htmlBg;
-  if (!bg) return true;
-  const lum = (0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b) / 255;
-  return lum < 0.5;
-}
-
 const ICONS = {
   menu: `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>`,
   home: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>`,
   reload: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
   immersive: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`,
+  autoTheme: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>`,
   sun: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`,
   moon: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
   pin: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg>`,
@@ -70,7 +53,8 @@ async function mountDesktopUI() {
   injectGlobalStyles();
 
   const state = await ipcRenderer.invoke('get-ui-state');
-  let themeMode = state.themeMode || 'auto';
+  let themeMode = state.themeMode || 'auto'; // 'auto' | 'dark' | 'light'
+  let sampledTheme = state.sampledTheme || { bgHex: '#ffffff', textHex: '#1f1f1f', isDark: false };
   let isImmersive = !!state.isFullScreen;
   let isVisible = false;
   let isExpanded = false;
@@ -93,15 +77,15 @@ async function mountDesktopUI() {
       :host {
         --rail-w: 56px;
         --expanded-w: 264px;
-        --sidebar-bg: #1e1f20;
-        --sidebar-border: rgba(255, 255, 255, 0.08);
-        --hover-bg: #2d2e30;
-        --active-bg: rgba(138, 180, 248, 0.16);
-        --active-color: #8ab4f8;
-        --text: #e3e3e3;
-        --muted: #9aa0a6;
-        --kbd-bg: rgba(255, 255, 255, 0.08);
-        --shadow: 8px 0 28px rgba(0, 0, 0, 0.28);
+        --sidebar-bg: #f4f3ef;
+        --sidebar-border: rgba(0, 0, 0, 0.08);
+        --hover-bg: rgba(0, 0, 0, 0.06);
+        --active-bg: rgba(26, 115, 232, 0.12);
+        --active-color: #1a73e8;
+        --text: #1f1f1f;
+        --muted: #6e6d68;
+        --kbd-bg: rgba(0, 0, 0, 0.06);
+        --shadow: 8px 0 28px rgba(0, 0, 0, 0.14);
         --toast-bg: rgba(32, 33, 36, 0.92);
         --toast-text: #f1f3f4;
         font-family: 'HarmonyOS Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
@@ -110,7 +94,6 @@ async function mountDesktopUI() {
         box-sizing: border-box;
       }
 
-      /* 左侧隐形感应条：平时完全隐藏侧边栏，鼠标移到左边缘自动滑出 */
       .edge-zone {
         position: fixed;
         top: 0;
@@ -120,7 +103,6 @@ async function mountDesktopUI() {
         pointer-events: auto;
       }
 
-      /* 悬浮抽屉式侧边栏（默认隐藏 -> 悬停显示 56px 图标细栏 -> 点击 ☰ 平滑展开至 264px） */
       .sidebar {
         position: fixed;
         top: 0;
@@ -141,7 +123,7 @@ async function mountDesktopUI() {
           transform 0.22s cubic-bezier(0.2, 0, 0, 1),
           width 0.25s cubic-bezier(0.2, 0, 0, 1),
           box-shadow 0.22s ease,
-          background-color 0.2s ease;
+          background-color 0.25s ease;
       }
       .sidebar.visible {
         transform: translateX(0);
@@ -397,7 +379,7 @@ async function mountDesktopUI() {
         <button class="icon-btn" id="btn-toggle" title="展开/收起侧边栏 (Ctrl+B)">${ICONS.menu}</button>
         <div class="brand-wrap">
           <span class="brand-name">Mellow</span>
-          <span class="brand-ver">v${state.appVersion || '1.4.1'}</span>
+          <span class="brand-ver">v${state.appVersion || '1.4.2'}</span>
         </div>
       </div>
 
@@ -417,8 +399,8 @@ async function mountDesktopUI() {
           <span class="item-left"><span class="item-icon">${ICONS.immersive}</span><span class="item-label">全屏沉浸</span></span>
           <kbd class="shortcut">F11</kbd>
         </button>
-        <button class="menu-item" id="btn-theme" title="深浅模式切换 (Ctrl+Shift+L)">
-          <span class="item-left"><span class="item-icon" id="theme-icon">${ICONS.sun}</span><span class="item-label" id="theme-label">浅色模式</span></span>
+        <button class="menu-item" id="btn-theme" title="切换配色模式：自适应 / 深色 / 浅色 (Ctrl+Shift+L)">
+          <span class="item-left"><span class="item-icon" id="theme-icon">${ICONS.autoTheme}</span><span class="item-label" id="theme-label">自适应配色</span></span>
           <kbd class="shortcut">Ctrl+Shift+L</kbd>
         </button>
         <button class="menu-item ${isPinned ? 'active' : ''}" id="btn-pin" title="窗口置顶 (Ctrl+Shift+T)">
@@ -504,31 +486,45 @@ async function mountDesktopUI() {
   }
 
   function applyThemeVisuals() {
-    const useDark = themeMode === 'dark' ? true : (themeMode === 'light' ? false : detectPageIsDark());
-    if (useDark) {
-      host.style.setProperty('--sidebar-bg', '#1e1f20');
+    let bg = '#ffffff';
+    let isDark = false;
+
+    if (themeMode === 'dark') {
+      bg = '#1e1f20';
+      isDark = true;
+      themeIconEl.innerHTML = ICONS.moon;
+      themeLabelEl.textContent = '深色模式';
+    } else if (themeMode === 'light') {
+      bg = '#f8f9fa';
+      isDark = false;
+      themeIconEl.innerHTML = ICONS.sun;
+      themeLabelEl.textContent = '浅色模式';
+    } else {
+      bg = (sampledTheme && sampledTheme.bgHex) ? sampledTheme.bgHex : '#f4f3ef';
+      isDark = !!(sampledTheme && sampledTheme.isDark);
+      themeIconEl.innerHTML = ICONS.autoTheme;
+      themeLabelEl.textContent = '自适应配色';
+    }
+
+    host.style.setProperty('--sidebar-bg', bg);
+    if (isDark) {
       host.style.setProperty('--sidebar-border', 'rgba(255, 255, 255, 0.08)');
-      host.style.setProperty('--hover-bg', '#2d2e30');
+      host.style.setProperty('--hover-bg', 'rgba(255, 255, 255, 0.08)');
       host.style.setProperty('--active-bg', 'rgba(138, 180, 248, 0.16)');
       host.style.setProperty('--active-color', '#8ab4f8');
       host.style.setProperty('--text', '#e3e3e3');
       host.style.setProperty('--muted', '#9aa0a6');
       host.style.setProperty('--kbd-bg', 'rgba(255, 255, 255, 0.08)');
       host.style.setProperty('--shadow', '8px 0 28px rgba(0, 0, 0, 0.35)');
-      themeIconEl.innerHTML = ICONS.sun;
-      themeLabelEl.textContent = '浅色模式';
     } else {
-      host.style.setProperty('--sidebar-bg', '#f4f3ef');
       host.style.setProperty('--sidebar-border', 'rgba(0, 0, 0, 0.08)');
-      host.style.setProperty('--hover-bg', '#e7e5df');
+      host.style.setProperty('--hover-bg', 'rgba(0, 0, 0, 0.06)');
       host.style.setProperty('--active-bg', 'rgba(26, 115, 232, 0.12)');
       host.style.setProperty('--active-color', '#1a73e8');
       host.style.setProperty('--text', '#1f1f1f');
       host.style.setProperty('--muted', '#6e6d68');
       host.style.setProperty('--kbd-bg', 'rgba(0, 0, 0, 0.06)');
       host.style.setProperty('--shadow', '8px 0 28px rgba(0, 0, 0, 0.14)');
-      themeIconEl.innerHTML = ICONS.moon;
-      themeLabelEl.textContent = '深色模式';
     }
   }
 
@@ -572,12 +568,18 @@ async function mountDesktopUI() {
     }
   }
 
-  function toggleThemeManual() {
-    const currentlyDark = themeMode === 'dark' ? true : (themeMode === 'light' ? false : detectPageIsDark());
-    themeMode = currentlyDark ? 'light' : 'dark';
+  function cycleThemeMode() {
+    const order = ['auto', 'dark', 'light'];
+    const next = order[(order.indexOf(themeMode) + 1) % order.length];
+    themeMode = next;
     ipcRenderer.invoke('save-theme-mode', themeMode);
     applyThemeVisuals();
-    showToast(themeMode === 'dark' ? '已切换至深色侧边栏' : '已切换至浅色侧边栏');
+    const labelMap = {
+      auto: '已切换：自适应 UI 配色',
+      dark: '已切换：深色模式',
+      light: '已切换：浅色模式'
+    };
+    showToast(labelMap[themeMode]);
   }
 
   // 按钮点击事件
@@ -592,7 +594,7 @@ async function mountDesktopUI() {
   shadow.getElementById('btn-home').onclick = () => { hideSidebar(); ipcRenderer.invoke('go-home'); };
   shadow.getElementById('btn-reload').onclick = () => { hideSidebar(); ipcRenderer.invoke('reload-page'); };
   immersiveBtn.onclick = () => { hideSidebar(); ipcRenderer.invoke('toggle-immersive'); };
-  shadow.getElementById('btn-theme').onclick = () => toggleThemeManual();
+  shadow.getElementById('btn-theme').onclick = () => cycleThemeMode();
   pinBtn.onclick = () => ipcRenderer.invoke('toggle-always-on-top');
 
   shadow.getElementById('btn-zoom-row').onclick = () => {
@@ -633,7 +635,7 @@ async function mountDesktopUI() {
   shadow.getElementById('btn-hide').onclick = () => { hideSidebar(); ipcRenderer.invoke('hide-to-tray'); };
   shadow.getElementById('btn-quit').onclick = () => ipcRenderer.invoke('quit-app');
 
-  // 监听主进程快捷键广播
+  // 监听主进程广播
   ipcRenderer.on('toggle-sidebar', () => {
     if (isVisible && isExpanded) {
       hideSidebar();
@@ -641,7 +643,11 @@ async function mountDesktopUI() {
       showSidebar(true);
     }
   });
-  ipcRenderer.on('toggle-theme', () => toggleThemeManual());
+  ipcRenderer.on('toggle-theme', () => cycleThemeMode());
+  ipcRenderer.on('sampled-page-theme', (_e, t) => {
+    sampledTheme = t;
+    if (themeMode === 'auto') applyThemeVisuals();
+  });
   ipcRenderer.on('immersive-changed', (_e, active) => applyImmersiveUI(active, true));
   ipcRenderer.on('pin-updated', (_e, pinned) => {
     isPinned = !!pinned;
@@ -663,8 +669,7 @@ async function mountDesktopUI() {
 
   applyImmersiveUI(isImmersive, false);
   applyThemeVisuals();
-  setTimeout(applyThemeVisuals, 200);
-  setTimeout(applyThemeVisuals, 1200);
+  setTimeout(() => ipcRenderer.invoke('request-theme-sample'), 200);
 }
 
 if (document.readyState === 'loading') {

@@ -1,6 +1,6 @@
 {
   "name": "mellow-desktop",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Mellow SillyTavern Windows Desktop Client",
   "main": "electron/main.js",
   "scripts": {
