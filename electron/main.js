@@ -1,10 +1,9 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, nativeImage, Tray, Menu, globalShortcut, protocol, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, nativeImage, Tray, Menu, globalShortcut, protocol, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
 const { spawn } = require('child_process');
 
-// 注册自定义协议，确保本地与远程网页都能稳定加载鸿蒙字体等本地资源
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'mellow-asset',
@@ -18,18 +17,22 @@ protocol.registerSchemesAsPrivileged([
   }
 ]);
 
-// 后台保活：禁止后台降频和休眠
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
 const pkg = require(path.join(__dirname, '..', 'package.json'));
 const GITHUB_REPO = 'yiwanlin-bit/my-tavern-app';
 const TITLEBAR_HEIGHT = 36;
+const SIDEBAR_WIDTHS = {
+  closed: 0,
+  compact: 56,
+  full: 260
+};
 
 const configPath = path.join(app.getPath('userData'), 'mellow-config.json');
 const assetsDir = path.join(__dirname, '..', 'assets');
 const homeFile = path.join(__dirname, '..', 'www', 'index.html');
-const titlebarFile = path.join(__dirname, 'titlebar.html');
+const shellFile = path.join(__dirname, 'shell.html');
 const defaultIconPng = path.join(assetsDir, 'icon.png');
 const defaultIconIco = path.join(assetsDir, 'icon.ico');
 
@@ -61,8 +64,9 @@ let mainWindow = null;
 let contentView = null;
 let tray = null;
 let isQuitting = false;
+let sidebarMode = 'closed'; // 'closed' | 'compact' | 'full'
 
-let currentTitlebarTheme = {
+let currentShellTheme = {
   bgHex: '#ffffff',
   textHex: '#1f1f1f',
   border: 'rgba(0, 0, 0, 0.07)',
@@ -86,12 +90,23 @@ function buildThemeFromRgb(r, g, b) {
   };
 }
 
-function applyTitlebarTheme(theme) {
-  if (!theme || !mainWindow || mainWindow.isDestroyed()) return;
-  currentTitlebarTheme = theme;
-  if (mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send('titlebar-theme', theme);
+function sendToShell(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
   }
+}
+
+function sendToContent(channel, payload) {
+  if (contentView && contentView.webContents && !contentView.webContents.isDestroyed()) {
+    contentView.webContents.send(channel, payload);
+  }
+}
+
+function applyShellTheme(theme) {
+  if (!theme || !mainWindow || mainWindow.isDestroyed()) return;
+  const cfg = loadConfig();
+  currentShellTheme = theme;
+  sendToShell('shell-theme', { ...theme, themeMode: cfg.themeMode || 'auto' });
   if (typeof mainWindow.setTitleBarOverlay === 'function') {
     try {
       mainWindow.setTitleBarOverlay({
@@ -103,26 +118,57 @@ function applyTitlebarTheme(theme) {
   }
 }
 
-function sendToContent(channel, payload) {
-  if (contentView && contentView.webContents && !contentView.webContents.isDestroyed()) {
-    contentView.webContents.send(channel, payload);
-  }
-}
-
 function layoutContentView() {
   if (!mainWindow || mainWindow.isDestroyed() || !contentView) return;
   const [width, height] = mainWindow.getContentSize();
   const isFs = mainWindow.isFullScreen();
   const top = isFs ? 0 : TITLEBAR_HEIGHT;
+  const left = SIDEBAR_WIDTHS[sidebarMode] || 0;
   contentView.setBounds({
-    x: 0,
+    x: left,
     y: top,
-    width: Math.max(0, width),
+    width: Math.max(0, width - left),
     height: Math.max(0, height - top)
   });
 }
 
-// 实时采样页面顶部区域的真实视觉背景色（支持纯色、渐变、羊皮纸等背景图 UI 美化）
+// 仿微信小程序：点击侧边栏按钮时，窗口向外扩展出侧边栏，不挤压酒馆内容宽度
+function setSidebarMode(nextMode) {
+  if (!mainWindow || mainWindow.isDestroyed()) return sidebarMode;
+  if (!['closed', 'compact', 'full'].includes(nextMode)) return sidebarMode;
+  if (nextMode === sidebarMode) return sidebarMode;
+
+  const oldW = SIDEBAR_WIDTHS[sidebarMode] || 0;
+  const newW = SIDEBAR_WIDTHS[nextMode] || 0;
+  const delta = newW - oldW;
+  sidebarMode = nextMode;
+
+  if (!mainWindow.isMaximized() && !mainWindow.isFullScreen() && delta !== 0) {
+    const b = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(b);
+    const wa = display.workArea;
+
+    let targetW = Math.min(wa.width, Math.max(420, b.width + delta));
+    // 优先向左贴边扩展（和微信小程序一致），若左侧空间不足则自动向右扩展
+    let targetX = b.x - delta;
+    if (targetX < wa.x) targetX = wa.x;
+    if (targetX + targetW > wa.x + wa.width) {
+      targetX = Math.max(wa.x, wa.x + wa.width - targetW);
+    }
+
+    mainWindow.setBounds({
+      x: Math.round(targetX),
+      y: b.y,
+      width: Math.round(targetW),
+      height: b.height
+    });
+  }
+
+  sendToShell('sidebar-mode-changed', sidebarMode);
+  layoutContentView();
+  return sidebarMode;
+}
+
 let sampleLock = false;
 async function samplePageColorAndSync() {
   if (sampleLock || !mainWindow || mainWindow.isDestroyed() || !contentView) return;
@@ -130,11 +176,11 @@ async function samplePageColorAndSync() {
 
   const cfg = loadConfig();
   if (cfg.themeMode === 'dark') {
-    applyTitlebarTheme(buildThemeFromRgb(30, 31, 32));
+    applyShellTheme(buildThemeFromRgb(30, 31, 32));
     return;
   }
   if (cfg.themeMode === 'light') {
-    applyTitlebarTheme(buildThemeFromRgb(255, 255, 255));
+    applyShellTheme(buildThemeFromRgb(255, 255, 255));
     return;
   }
 
@@ -157,7 +203,6 @@ async function samplePageColorAndSync() {
     const buf = img.toBitmap();
     if (!buf || buf.length < 16) return;
 
-    // Electron Windows/Skia toBitmap() 为 BGRA 格式；取中位数以排除文字干扰
     const rs = [], gs = [], bs = [];
     for (let i = 0; i < buf.length; i += 4) {
       const a = buf[i + 3];
@@ -172,22 +217,35 @@ async function samplePageColorAndSync() {
     gs.sort((a, b) => a - b);
     bs.sort((a, b) => a - b);
     const mid = Math.floor(rs.length / 2);
-    const theme = buildThemeFromRgb(rs[mid], gs[mid], bs[mid]);
-
-    applyTitlebarTheme(theme);
-    sendToContent('sampled-page-theme', theme);
+    applyShellTheme(buildThemeFromRgb(rs[mid], gs[mid], bs[mid]));
   } catch (e) {
-    // 忽略页面切换过程中的瞬时截图异常
   } finally {
     sampleLock = false;
   }
+}
+
+function cycleThemeMode() {
+  const cfg = loadConfig();
+  const order = ['auto', 'dark', 'light'];
+  const curr = cfg.themeMode || 'auto';
+  const next = order[(order.indexOf(curr) + 1) % order.length];
+  saveConfig({ themeMode: next });
+  samplePageColorAndSync();
+  const labelMap = {
+    auto: '已切换：自适应 UI 配色',
+    dark: '已切换：深色模式',
+    light: '已切换：浅色模式'
+  };
+  sendToContent('toast', labelMap[next]);
+  return next;
 }
 
 function applyZoom(wc, factor) {
   const clamped = Math.max(0.5, Math.min(3.0, Math.round(factor * 100) / 100));
   wc.setZoomFactor(clamped);
   saveConfig({ zoomFactor: clamped });
-  sendToContent('zoom-updated', clamped);
+  sendToShell('zoom-updated', clamped);
+  sendToContent('toast', '页面缩放：' + Math.round(clamped * 100) + '%');
   return clamped;
 }
 
@@ -196,7 +254,8 @@ function applyOpacity(val) {
   const clamped = Math.max(0.45, Math.min(1.0, Math.round(Number(val) * 100) / 100));
   mainWindow.setOpacity(clamped);
   saveConfig({ opacity: clamped });
-  sendToContent('opacity-updated', clamped);
+  sendToShell('opacity-updated', clamped);
+  sendToContent('toast', '窗口透明度：' + Math.round(clamped * 100) + '%');
   return clamped;
 }
 
@@ -222,13 +281,15 @@ function toggleAlwaysOnTop() {
   const next = !mainWindow.isAlwaysOnTop();
   mainWindow.setAlwaysOnTop(next);
   saveConfig({ alwaysOnTop: next });
-  sendToContent('pin-updated', next);
+  sendToShell('pin-updated', next);
+  sendToContent('toast', next ? '已开启窗口置顶' : '已取消窗口置顶');
   return next;
 }
 
 async function clearCacheAndReload() {
   if (!contentView) return { success: false };
   try {
+    sendToContent('toast', '正在清除缓存...');
     await contentView.webContents.session.clearCache();
     contentView.webContents.reloadIgnoringCache();
     return { success: true };
@@ -258,9 +319,7 @@ function fetchJson(url) {
       });
     });
     req.on('error', reject);
-    req.setTimeout(12000, () => {
-      req.destroy(new Error('请求超时'));
-    });
+    req.setTimeout(12000, () => req.destroy(new Error('请求超时')));
   });
 }
 
@@ -277,9 +336,7 @@ function downloadFile(url, destPath) {
       }
       const file = fs.createWriteStream(destPath);
       res.pipe(file);
-      file.on('finish', () => {
-        file.close(() => resolve(destPath));
-      });
+      file.on('finish', () => file.close(() => resolve(destPath)));
       file.on('error', (err) => {
         try { fs.unlinkSync(destPath); } catch (_) {}
         reject(err);
@@ -355,10 +412,10 @@ function attachShortcuts(wc) {
       if (contentView) contentView.webContents.reload();
     } else if (ctrl && !shift && !alt && key === 'b') {
       event.preventDefault();
-      sendToContent('toggle-sidebar');
+      setSidebarMode(sidebarMode === 'closed' ? 'compact' : 'closed');
     } else if (ctrl && shift && key === 'l') {
       event.preventDefault();
-      sendToContent('toggle-theme');
+      cycleThemeMode();
     } else if (ctrl && shift && key === 't') {
       event.preventDefault();
       toggleAlwaysOnTop();
@@ -446,13 +503,12 @@ function createWindow() {
     show: false,
     icon: iconToUse,
     webPreferences: {
-      preload: path.join(__dirname, 'titlebar-preload.js'),
+      preload: path.join(__dirname, 'shell-preload.js'),
       contextIsolation: true,
       nodeIntegration: false
     }
   });
 
-  // 独立内容视图，位于 36px 仿 Gemini 标题栏正下方，彻底隔离网页布局与标题栏
   contentView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -464,7 +520,7 @@ function createWindow() {
 
   mainWindow.contentView.addChildView(contentView);
 
-  mainWindow.loadFile(titlebarFile);
+  mainWindow.loadFile(shellFile);
   contentView.webContents.loadFile(homeFile);
 
   attachShortcuts(mainWindow.webContents);
@@ -485,23 +541,23 @@ function createWindow() {
     layoutContentView();
     if (!mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
       const [width, height] = mainWindow.getSize();
-      saveConfig({ width, height });
+      const baseWidth = Math.max(420, width - (SIDEBAR_WIDTHS[sidebarMode] || 0));
+      saveConfig({ width: baseWidth, height });
     }
-  });
-  mainWindow.on('blur', () => {
-    sendToContent('force-hide-sidebar');
   });
   mainWindow.on('maximize', relayout);
   mainWindow.on('unmaximize', relayout);
 
   mainWindow.on('enter-full-screen', () => {
     relayout();
-    sendToContent('immersive-changed', true);
+    sendToShell('immersive-changed', true);
+    sendToContent('toast', '已进入全屏沉浸（按 F11 退出）');
   });
 
   mainWindow.on('leave-full-screen', () => {
     relayout();
-    sendToContent('immersive-changed', false);
+    sendToShell('immersive-changed', false);
+    sendToContent('toast', '已退出全屏沉浸');
     setTimeout(samplePageColorAndSync, 180);
   });
 
@@ -511,7 +567,6 @@ function createWindow() {
     if (latest.zoomFactor) {
       cwc.setZoomFactor(latest.zoomFactor);
     }
-    sendToContent('immersive-changed', mainWindow.isFullScreen());
     setTimeout(samplePageColorAndSync, 180);
     setTimeout(samplePageColorAndSync, 900);
     setTimeout(samplePageColorAndSync, 2200);
@@ -521,7 +576,6 @@ function createWindow() {
     setTimeout(samplePageColorAndSync, 350);
   });
 
-  // 定期轻量检测，确保酒馆内动态切换 UI 美化/背景主题后标题栏自动同步配色
   const themePoll = setInterval(() => {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       samplePageColorAndSync();
@@ -550,27 +604,15 @@ ipcMain.handle('get-ui-state', () => {
     opacity: typeof cfg.opacity === 'number' ? cfg.opacity : 1.0,
     alwaysOnTop: !!cfg.alwaysOnTop,
     themeMode: cfg.themeMode || 'auto',
+    sidebarMode,
     isFullScreen: mainWindow ? mainWindow.isFullScreen() : false,
     appVersion: pkg.version,
-    sampledTheme: currentTitlebarTheme
+    sampledTheme: currentShellTheme
   };
 });
 
-ipcMain.handle('get-titlebar-theme', () => currentTitlebarTheme);
-
-ipcMain.handle('titlebar-toggle-sidebar', () => {
-  sendToContent('toggle-sidebar');
-});
-
-ipcMain.handle('request-theme-sample', () => {
-  samplePageColorAndSync();
-});
-
-ipcMain.handle('save-theme-mode', (event, mode) => {
-  saveConfig({ themeMode: mode });
-  samplePageColorAndSync();
-});
-
+ipcMain.handle('set-sidebar-mode', (_e, mode) => setSidebarMode(mode));
+ipcMain.handle('cycle-theme-mode', () => cycleThemeMode());
 ipcMain.handle('toggle-immersive', () => toggleImmersive());
 ipcMain.handle('reload-page', () => { if (contentView) contentView.webContents.reload(); });
 ipcMain.handle('clear-cache', () => clearCacheAndReload());
@@ -578,8 +620,8 @@ ipcMain.handle('go-home', () => { if (contentView) contentView.webContents.loadF
 ipcMain.handle('hide-to-tray', () => { if (mainWindow) mainWindow.hide(); });
 ipcMain.handle('quit-app', () => { isQuitting = true; app.quit(); });
 ipcMain.handle('toggle-always-on-top', () => toggleAlwaysOnTop());
-ipcMain.handle('set-opacity', (event, val) => applyOpacity(val));
-ipcMain.handle('zoom-delta', (event, delta) => {
+ipcMain.handle('set-opacity', (_e, val) => applyOpacity(val));
+ipcMain.handle('zoom-delta', (_e, delta) => {
   if (!contentView) return 1.0;
   return applyZoom(contentView.webContents, contentView.webContents.getZoomFactor() + delta);
 });
@@ -602,6 +644,7 @@ ipcMain.handle('select-app-icon', async () => {
     if (img.isEmpty()) return { success: false };
     mainWindow.setIcon(img);
     saveConfig({ customAppIcon: chosen });
+    sendToContent('toast', '窗口图标已更新');
     return { success: true };
   } catch (e) {
     return { success: false };
