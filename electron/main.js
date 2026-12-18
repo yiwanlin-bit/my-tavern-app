@@ -4,7 +4,8 @@ const fs = require('fs');
 
 const configPath = path.join(app.getPath('userData'), 'baibaoge-config.json');
 const homeFile = path.join(__dirname, '..', 'www', 'index.html');
-const defaultIconPath = path.join(__dirname, '..', 'assets', 'icon.png');
+const defaultIconPng = path.join(__dirname, '..', 'assets', 'icon.png');
+const defaultIconIco = path.join(__dirname, '..', 'assets', 'icon.ico');
 
 function loadConfig() {
   try {
@@ -12,7 +13,14 @@ function loadConfig() {
       return JSON.parse(fs.readFileSync(configPath, 'utf8'));
     }
   } catch (e) {}
-  return { width: 1100, height: 780, zoomFactor: 1.0, customAppIcon: null, customFloatIcon: null };
+  return {
+    width: 1100,
+    height: 780,
+    zoomFactor: 1.0,
+    floatTopPercent: 22,
+    customAppIcon: null,
+    customFloatIcon: null
+  };
 }
 
 function saveConfig(data) {
@@ -43,7 +51,9 @@ function applyZoom(wc, factor) {
 
 function createWindow() {
   const cfg = loadConfig();
-  const iconToUse = (cfg.customAppIcon && fs.existsSync(cfg.customAppIcon)) ? cfg.customAppIcon : defaultIconPath;
+  const iconToUse = (cfg.customAppIcon && fs.existsSync(cfg.customAppIcon))
+    ? cfg.customAppIcon
+    : (fs.existsSync(defaultIconIco) ? defaultIconIco : defaultIconPng);
 
   mainWindow = new BrowserWindow({
     width: cfg.width || 1100,
@@ -52,6 +62,8 @@ function createWindow() {
     minHeight: 480,
     resizable: true,
     autoHideMenuBar: true,
+    backgroundColor: '#FAF8F4',
+    show: false,
     icon: iconToUse,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -60,11 +72,14 @@ function createWindow() {
     }
   });
 
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+  });
+
   mainWindow.loadFile(homeFile);
 
   const wc = mainWindow.webContents;
 
-  // 页面加载完成后恢复缩放比例
   wc.on('did-finish-load', () => {
     const latest = loadConfig();
     if (latest.zoomFactor) {
@@ -72,7 +87,6 @@ function createWindow() {
     }
   });
 
-  // 键盘快捷键：F5刷新、Ctrl+R刷新、Ctrl+加号/减号/0 缩放
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r')) {
@@ -104,11 +118,16 @@ ipcMain.handle('get-ui-state', () => {
   const cfg = loadConfig();
   const floatIconPath = (cfg.customFloatIcon && fs.existsSync(cfg.customFloatIcon))
     ? cfg.customFloatIcon
-    : defaultIconPath;
+    : defaultIconPng;
   return {
     zoomFactor: cfg.zoomFactor || 1.0,
+    floatTopPercent: typeof cfg.floatTopPercent === 'number' ? cfg.floatTopPercent : 22,
     floatIconDataUrl: fileToDataUrl(floatIconPath)
   };
+});
+
+ipcMain.handle('save-float-pos', (event, topPercent) => {
+  saveConfig({ floatTopPercent: topPercent });
 });
 
 ipcMain.handle('reload-page', () => {

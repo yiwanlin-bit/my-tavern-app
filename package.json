@@ -1,16 +1,11 @@
 {
   "name": "tavern-shell",
-  "version": "1.1.0",
-  "description": "BaiBaoGe SillyTavern Desktop & Mobile Client",
+  "version": "1.2.0",
+  "description": "BaiBaoGe SillyTavern Windows Desktop Client",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win portable"
-  },
-  "dependencies": {
-    "@capacitor/android": "^6.1.0",
-    "@capacitor/cli": "^6.1.0",
-    "@capacitor/core": "^6.1.0"
+    "build:win": "electron-builder --win nsis"
   },
   "devDependencies": {
     "electron": "^31.0.0",
@@ -18,7 +13,7 @@
   },
   "build": {
     "appId": "com.baibaoge.desktop",
-    "productName": "TavernShell",
+    "productName": "柏宝阁",
     "directories": {
       "output": "dist"
     },
@@ -29,8 +24,15 @@
       "package.json"
     ],
     "win": {
-      "target": "portable",
-      "icon": "assets/icon.png"
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "柏宝阁"
     }
   }
 }
