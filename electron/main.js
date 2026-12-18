@@ -488,6 +488,9 @@ function createWindow() {
       saveConfig({ width, height });
     }
   });
+  mainWindow.on('blur', () => {
+    sendToContent('force-hide-sidebar');
+  });
   mainWindow.on('maximize', relayout);
   mainWindow.on('unmaximize', relayout);
 

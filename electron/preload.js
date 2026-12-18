@@ -379,7 +379,7 @@ async function mountDesktopUI() {
         <button class="icon-btn" id="btn-toggle" title="展开/收起侧边栏 (Ctrl+B)">${ICONS.menu}</button>
         <div class="brand-wrap">
           <span class="brand-name">Mellow</span>
-          <span class="brand-ver">v${state.appVersion || '1.4.2'}</span>
+          <span class="brand-ver">v${state.appVersion || '1.4.3'}</span>
         </div>
       </div>
 
@@ -529,8 +529,15 @@ async function mountDesktopUI() {
   }
 
   let hideTimer = null;
+  let hoverTimer = null;
+
+  function clearTimers() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+  }
+
   function showSidebar(expand = false) {
-    if (hideTimer) clearTimeout(hideTimer);
+    clearTimers();
     applyThemeVisuals();
     isVisible = true;
     sidebar.classList.add('visible');
@@ -541,24 +548,49 @@ async function mountDesktopUI() {
   }
 
   function hideSidebar() {
+    clearTimers();
     isVisible = false;
     isExpanded = false;
     sidebar.classList.remove('visible');
     sidebar.classList.remove('expanded');
   }
 
-  function scheduleHide() {
+  function scheduleHide(delay = 220) {
+    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       hideSidebar();
-    }, 240);
+    }, delay);
   }
 
-  edgeZone.addEventListener('mouseenter', () => showSidebar(false));
-  sidebar.addEventListener('mouseenter', () => {
-    if (hideTimer) clearTimeout(hideTimer);
+  // 防误触：鼠标在左边缘停留 180ms 才唤出，划过切窗口不会触发
+  edgeZone.addEventListener('mouseenter', () => {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    if (isVisible) return;
+    hoverTimer = setTimeout(() => {
+      showSidebar(false);
+    }, 180);
   });
-  sidebar.addEventListener('mouseleave', scheduleHide);
+
+  edgeZone.addEventListener('mouseleave', () => {
+    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+    if (isVisible) scheduleHide(220);
+  });
+
+  sidebar.addEventListener('mouseenter', () => {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+  });
+
+  sidebar.addEventListener('mouseleave', () => scheduleHide(220));
+
+  // 切窗口、鼠标离开窗口、或点击页面内容区时自动收起侧边栏
+  window.addEventListener('blur', hideSidebar);
+  document.addEventListener('mouseleave', () => {
+    if (isVisible || hoverTimer) hideSidebar();
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (isVisible && e.target !== host) hideSidebar();
+  });
 
   function applyImmersiveUI(active, notify = false) {
     isImmersive = !!active;
@@ -643,6 +675,7 @@ async function mountDesktopUI() {
       showSidebar(true);
     }
   });
+  ipcRenderer.on('force-hide-sidebar', () => hideSidebar());
   ipcRenderer.on('toggle-theme', () => cycleThemeMode());
   ipcRenderer.on('sampled-page-theme', (_e, t) => {
     sampledTheme = t;
