@@ -1,7 +1,7 @@
 {
   "name": "tavern-shell",
-  "version": "1.0.0",
-  "description": "SillyTavern Cross-Platform Client (Windows & Android)",
+  "version": "1.1.0",
+  "description": "BaiBaoGe SillyTavern Desktop & Mobile Client",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
@@ -17,7 +17,7 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "com.tavernshell.app",
+    "appId": "com.baibaoge.desktop",
     "productName": "TavernShell",
     "directories": {
       "output": "dist"

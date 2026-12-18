@@ -1,6 +1,6 @@
 {
-  "appId": "com.tavernshell.app",
-  "appName": "TavernShell",
+  "appId": "com.baibaoge.mobile",
+  "appName": "柏宝阁",
   "webDir": "www",
   "server": {
     "androidScheme": "http",
