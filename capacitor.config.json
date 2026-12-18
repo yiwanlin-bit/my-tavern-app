@@ -1,0 +1,12 @@
+{
+  "appId": "com.tavernshell.app",
+  "appName": "TavernShell",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
