@@ -358,7 +358,7 @@
         </button>
         <div class="brand-wrap">
           <span class="brand-name">Mellow</span>
-          <span class="brand-ver" id="brand-ver">v1.4.4</span>
+          <span class="brand-ver" id="brand-ver">v1.5.0</span>
         </div>
       </div>
     </div>
@@ -601,7 +601,7 @@
 
     api.getInitialState().then((st) => {
       if (!st) return;
-      document.getElementById('brand-ver').textContent = 'v' + (st.appVersion || '1.4.4');
+      document.getElementById('brand-ver').textContent = 'v' + (st.appVersion || '1.5.0');
       renderSidebarMode(st.sidebarMode || 'closed');
       document.body.classList.toggle('immersive', !!st.isFullScreen);
       immersiveBtn.classList.toggle('active', !!st.isFullScreen);

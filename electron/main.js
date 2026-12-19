@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, nativeImage, Tray, Menu, globalShortcut, protocol, shell, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, nativeImage, Tray, globalShortcut, protocol, shell, screen, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -23,16 +23,14 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 const pkg = require(path.join(__dirname, '..', 'package.json'));
 const GITHUB_REPO = 'yiwanlin-bit/my-tavern-app';
 const TITLEBAR_HEIGHT = 36;
-const SIDEBAR_WIDTHS = {
-  closed: 0,
-  compact: 56,
-  full: 260
-};
+const SIDEBAR_WIDTHS = { closed: 0, compact: 56, full: 260 };
 
 const configPath = path.join(app.getPath('userData'), 'mellow-config.json');
 const assetsDir = path.join(__dirname, '..', 'assets');
 const homeFile = path.join(__dirname, '..', 'www', 'index.html');
 const shellFile = path.join(__dirname, 'shell.html');
+const modalFile = path.join(__dirname, 'modal.html');
+const trayMenuFile = path.join(__dirname, 'tray-menu.html');
 const defaultIconPng = path.join(assetsDir, 'icon.png');
 const defaultIconIco = path.join(assetsDir, 'icon.ico');
 
@@ -48,7 +46,10 @@ function loadConfig() {
     zoomFactor: 1.0,
     opacity: 1.0,
     alwaysOnTop: false,
-    themeMode: 'auto', // 'auto' | 'dark' | 'light'
+    themeMode: 'auto',
+    closeAction: 'ask', // 'ask' | 'tray' | 'quit'
+    updateTokenEnc: null,
+    lastReleasePublishedAt: null,
     customAppIcon: null
   };
 }
@@ -60,11 +61,43 @@ function saveConfig(data) {
   } catch (e) {}
 }
 
+function saveUpdateToken(token) {
+  if (!token) {
+    saveConfig({ updateTokenEnc: null });
+    return;
+  }
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      const enc = safeStorage.encryptString(token).toString('base64');
+      saveConfig({ updateTokenEnc: 'enc:' + enc });
+      return;
+    }
+  } catch (e) {}
+  saveConfig({ updateTokenEnc: 'b64:' + Buffer.from(token, 'utf8').toString('base64') });
+}
+
+function loadUpdateToken() {
+  const cfg = loadConfig();
+  const raw = cfg.updateTokenEnc;
+  if (!raw || typeof raw !== 'string') return '';
+  try {
+    if (raw.startsWith('enc:') && safeStorage && safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+    }
+    if (raw.startsWith('b64:')) {
+      return Buffer.from(raw.slice(4), 'base64').toString('utf8');
+    }
+  } catch (e) {}
+  return '';
+}
+
 let mainWindow = null;
 let contentView = null;
 let tray = null;
+let trayMenuWin = null;
+let activeModalWin = null;
 let isQuitting = false;
-let sidebarMode = 'closed'; // 'closed' | 'compact' | 'full'
+let sidebarMode = 'closed';
 
 let currentShellTheme = {
   bgHex: '#ffffff',
@@ -132,11 +165,9 @@ function layoutContentView() {
   });
 }
 
-// 仿微信小程序：点击侧边栏按钮时，窗口向外扩展出侧边栏，不挤压酒馆内容宽度
 function setSidebarMode(nextMode) {
   if (!mainWindow || mainWindow.isDestroyed()) return sidebarMode;
-  if (!['closed', 'compact', 'full'].includes(nextMode)) return sidebarMode;
-  if (nextMode === sidebarMode) return sidebarMode;
+  if (!['closed', 'compact', 'full'].includes(nextMode) || nextMode === sidebarMode) return sidebarMode;
 
   const oldW = SIDEBAR_WIDTHS[sidebarMode] || 0;
   const newW = SIDEBAR_WIDTHS[nextMode] || 0;
@@ -149,7 +180,6 @@ function setSidebarMode(nextMode) {
     const wa = display.workArea;
 
     let targetW = Math.min(wa.width, Math.max(420, b.width + delta));
-    // 优先向左贴边扩展（和微信小程序一致），若左侧空间不足则自动向右扩展
     let targetX = b.x - delta;
     if (targetX < wa.x) targetX = wa.x;
     if (targetX + targetW > wa.x + wa.width) {
@@ -169,6 +199,7 @@ function setSidebarMode(nextMode) {
   return sidebarMode;
 }
 
+// 仅在页面加载/切换时采样一次，不做定时轮询，省内存不掉帧
 let sampleLock = false;
 async function samplePageColorAndSync() {
   if (sampleLock || !mainWindow || mainWindow.isDestroyed() || !contentView) return;
@@ -188,34 +219,19 @@ async function samplePageColorAndSync() {
   try {
     const bounds = contentView.getBounds();
     if (bounds.width < 120 || bounds.height < 40) return;
-
     const sampleX = Math.max(16, Math.floor(bounds.width * 0.28));
-    const sampleW = Math.min(140, Math.max(40, bounds.width - sampleX - 16));
-    const sampleH = 12;
-
-    const img = await contentView.webContents.capturePage({
-      x: sampleX,
-      y: 4,
-      width: sampleW,
-      height: sampleH
-    });
-
+    const sampleW = Math.min(120, Math.max(40, bounds.width - sampleX - 16));
+    const img = await contentView.webContents.capturePage({ x: sampleX, y: 4, width: sampleW, height: 10 });
     const buf = img.toBitmap();
     if (!buf || buf.length < 16) return;
 
     const rs = [], gs = [], bs = [];
     for (let i = 0; i < buf.length; i += 4) {
-      const a = buf[i + 3];
-      if (a < 200) continue;
-      bs.push(buf[i]);
-      gs.push(buf[i + 1]);
-      rs.push(buf[i + 2]);
+      if (buf[i + 3] < 200) continue;
+      bs.push(buf[i]); gs.push(buf[i + 1]); rs.push(buf[i + 2]);
     }
     if (rs.length < 10) return;
-
-    rs.sort((a, b) => a - b);
-    gs.sort((a, b) => a - b);
-    bs.sort((a, b) => a - b);
+    rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
     const mid = Math.floor(rs.length / 2);
     applyShellTheme(buildThemeFromRgb(rs[mid], gs[mid], bs[mid]));
   } catch (e) {
@@ -224,18 +240,164 @@ async function samplePageColorAndSync() {
   }
 }
 
+// 统一 Gemini 温柔风弹窗（按需创建，关闭即销毁，不占常驻内存）
+function showGentleModal(options) {
+  return new Promise((resolve) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      resolve({ action: 'cancel' });
+      return;
+    }
+    if (activeModalWin && !activeModalWin.isDestroyed()) {
+      try { activeModalWin.close(); } catch (_) {}
+    }
+
+    const b = mainWindow.getBounds();
+    const modalWin = new BrowserWindow({
+      parent: mainWindow,
+      modal: true,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      skipTaskbar: true,
+      show: false,
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height,
+      webPreferences: {
+        preload: path.join(__dirname, 'modal-preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+
+    activeModalWin = modalWin;
+    let settled = false;
+
+    const cleanupAndResolve = (res) => {
+      if (settled) return;
+      settled = true;
+      ipcMain.removeListener('modal-resolve', onResolve);
+      if (!modalWin.isDestroyed()) modalWin.close();
+      activeModalWin = null;
+      resolve(res || { action: 'cancel' });
+    };
+
+    const onResolve = (_e, res) => cleanupAndResolve(res);
+    ipcMain.once('modal-resolve', onResolve);
+
+    modalWin.on('closed', () => {
+      if (!settled) {
+        settled = true;
+        ipcMain.removeListener('modal-resolve', onResolve);
+        activeModalWin = null;
+        resolve({ action: 'cancel' });
+      }
+    });
+
+    modalWin.loadFile(modalFile);
+    modalWin.once('ready-to-show', () => {
+      modalWin.webContents.send('modal-init', {
+        ...options,
+        isDark: !!currentShellTheme.isDark
+      });
+      modalWin.show();
+    });
+  });
+}
+
+// 自绘 Gemini 质感 + 鸿蒙字体托盘菜单
+function showCustomTrayMenu() {
+  if (trayMenuWin && !trayMenuWin.isDestroyed()) {
+    trayMenuWin.close();
+    trayMenuWin = null;
+    return;
+  }
+
+  const menuW = 224;
+  const menuH = 264;
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor);
+  const wa = display.workArea;
+
+  let x = Math.round(cursor.x - menuW / 2);
+  let y = Math.round(cursor.y - menuH - 6);
+  if (x < wa.x + 6) x = wa.x + 6;
+  if (x + menuW > wa.x + wa.width - 6) x = wa.x + wa.width - menuW - 6;
+  if (y < wa.y + 6) y = Math.min(wa.y + wa.height - menuH - 6, cursor.y + 8);
+
+  trayMenuWin = new BrowserWindow({
+    x,
+    y,
+    width: menuW,
+    height: menuH,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'tray-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  trayMenuWin.loadFile(trayMenuFile);
+  trayMenuWin.once('ready-to-show', () => {
+    const cfg = loadConfig();
+    trayMenuWin.webContents.send('tray-state', {
+      isDark: !!currentShellTheme.isDark,
+      isVisible: !!(mainWindow && mainWindow.isVisible()),
+      alwaysOnTop: !!cfg.alwaysOnTop
+    });
+    trayMenuWin.show();
+    trayMenuWin.focus();
+  });
+
+  trayMenuWin.on('blur', () => {
+    if (trayMenuWin && !trayMenuWin.isDestroyed()) {
+      trayMenuWin.close();
+      trayMenuWin = null;
+    }
+  });
+}
+
+ipcMain.on('tray-action', (_e, act) => {
+  if (trayMenuWin && !trayMenuWin.isDestroyed()) {
+    trayMenuWin.close();
+    trayMenuWin = null;
+  }
+  if (act === 'toggle-visible') toggleWindowVisibility();
+  else if (act === 'go-home') {
+    if (mainWindow && contentView) {
+      mainWindow.show();
+      contentView.webContents.loadFile(homeFile);
+    }
+  } else if (act === 'toggle-immersive') {
+    if (mainWindow) { mainWindow.show(); toggleImmersive(); }
+  } else if (act === 'toggle-pin') toggleAlwaysOnTop();
+  else if (act === 'check-update') {
+    if (mainWindow) { mainWindow.show(); mainWindow.focus(); }
+    checkForUpdates();
+  } else if (act === 'quit') {
+    isQuitting = true;
+    app.quit();
+  }
+});
+
 function cycleThemeMode() {
   const cfg = loadConfig();
   const order = ['auto', 'dark', 'light'];
-  const curr = cfg.themeMode || 'auto';
-  const next = order[(order.indexOf(curr) + 1) % order.length];
+  const next = order[(order.indexOf(cfg.themeMode || 'auto') + 1) % order.length];
   saveConfig({ themeMode: next });
   samplePageColorAndSync();
-  const labelMap = {
-    auto: '已切换：自适应 UI 配色',
-    dark: '已切换：深色模式',
-    light: '已切换：浅色模式'
-  };
+  const labelMap = { auto: '已切换：自适应 UI 配色', dark: '已切换：深色模式', light: '已切换：浅色模式' };
   sendToContent('toast', labelMap[next]);
   return next;
 }
@@ -261,12 +423,8 @@ function applyOpacity(val) {
 
 function toggleWindowVisibility() {
   if (!mainWindow) return;
-  if (mainWindow.isVisible()) {
-    mainWindow.hide();
-  } else {
-    mainWindow.show();
-    mainWindow.focus();
-  }
+  if (mainWindow.isVisible()) mainWindow.hide();
+  else { mainWindow.show(); mainWindow.focus(); }
 }
 
 function toggleImmersive() {
@@ -298,20 +456,19 @@ async function clearCacheAndReload() {
   }
 }
 
-function fetchJson(url) {
+function fetchJson(url, token) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, {
-      headers: {
-        'User-Agent': `Mellow-Desktop/${pkg.version}`,
-        'Accept': 'application/vnd.github+json'
-      }
-    }, (res) => {
+    const headers = {
+      'User-Agent': `Mellow-Desktop/${pkg.version}`,
+      'Accept': 'application/vnd.github+json'
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const req = https.get(url, { headers }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return resolve(fetchJson(res.headers.location));
+        return resolve(fetchJson(res.headers.location, token));
       }
-      if (res.statusCode !== 200) {
-        return reject(new Error(`HTTP ${res.statusCode}`));
-      }
+      if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
       let raw = '';
       res.on('data', chunk => { raw += chunk; });
       res.on('end', () => {
@@ -323,72 +480,115 @@ function fetchJson(url) {
   });
 }
 
-function downloadFile(url, destPath) {
+function downloadPrivateAsset(assetApiUrl, destPath, token) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, {
-      headers: { 'User-Agent': `Mellow-Desktop/${pkg.version}` }
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return resolve(downloadFile(res.headers.location, destPath));
-      }
-      if (res.statusCode !== 200) {
-        return reject(new Error(`下载失败 HTTP ${res.statusCode}`));
-      }
-      const file = fs.createWriteStream(destPath);
-      res.pipe(file);
-      file.on('finish', () => file.close(() => resolve(destPath)));
-      file.on('error', (err) => {
-        try { fs.unlinkSync(destPath); } catch (_) {}
-        reject(err);
+    const doGet = (targetUrl, useAuth) => {
+      const headers = {
+        'User-Agent': `Mellow-Desktop/${pkg.version}`,
+        'Accept': 'application/octet-stream'
+      };
+      if (useAuth && token) headers['Authorization'] = `Bearer ${token}`;
+
+      const req = https.get(targetUrl, { headers }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          // GitHub 重定向到 S3 临时直链时不能再带 Authorization 头
+          return doGet(res.headers.location, false);
+        }
+        if (res.statusCode !== 200) return reject(new Error(`下载失败 HTTP ${res.statusCode}`));
+        const file = fs.createWriteStream(destPath);
+        res.pipe(file);
+        file.on('finish', () => file.close(() => resolve(destPath)));
+        file.on('error', (err) => {
+          try { fs.unlinkSync(destPath); } catch (_) {}
+          reject(err);
+        });
       });
-    });
-    req.on('error', reject);
+      req.on('error', reject);
+    };
+    doGet(assetApiUrl, true);
   });
 }
 
-async function checkForUpdates() {
+async function promptForUpdateToken() {
+  const res = await showGentleModal({
+    title: '输入更新密码',
+    desc: '这是你的专属私有更新通道，请输入 GitHub Token（验证通过后会在本机加密记住）。',
+    showInput: true,
+    placeholder: '粘贴 github_pat_... 或 ghp_...',
+    primaryText: '保存并检查',
+    secondaryText: '取消'
+  });
+  if (res.action === 'primary' && res.token) {
+    saveUpdateToken(res.token);
+    return res.token;
+  }
+  return null;
+}
+
+async function checkForUpdates(forceAskToken = false) {
   if (!mainWindow) return { status: 'no-window' };
+
+  let token = loadUpdateToken();
+  if (forceAskToken || !token) {
+    const entered = await promptForUpdateToken();
+    if (!entered) return { status: 'cancelled' };
+    token = entered;
+  }
+
   try {
     sendToContent('toast', '正在检查 Mellow 更新...');
-    const release = await fetchJson(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`);
+    const release = await fetchJson(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, token);
     const exeAsset = (release.assets || []).find(a => a.name && a.name.toLowerCase().endsWith('.exe'));
-    const publishedAt = release.published_at ? new Date(release.published_at).toLocaleString('zh-CN') : '未知时间';
+    const publishedAt = release.published_at || '';
+    const publishedText = publishedAt ? new Date(publishedAt).toLocaleString('zh-CN') : '未知时间';
+    const cfg = loadConfig();
 
-    const buttons = exeAsset
-      ? ['下载并覆盖安装', '前往发布页', '稍后再说']
-      : ['前往发布页', '关闭'];
+    // 对比版本：若当前发布时间与上次已安装版本一致，或没有发现新构建，温柔提示已是最新版
+    const remoteVerMatch = String(release.name || release.tag_name || '').match(/(\d+\.\d+\.\d+)/);
+    const isSameVersion = (remoteVerMatch && remoteVerMatch[1] === pkg.version) ||
+      (cfg.lastReleasePublishedAt && publishedAt && cfg.lastReleasePublishedAt === publishedAt);
 
-    const choice = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'Mellow 检查更新',
-      message: `当前版本：v${pkg.version}`,
-      detail: `远程最新构建：${release.name || release.tag_name}\n更新时间：${publishedAt}\n\n${exeAsset ? `检测到安装包：${exeAsset.name}` : '未检测到 .exe 安装包，可前往发布页查看。'}`,
-      buttons,
-      defaultId: 0,
-      cancelId: buttons.length - 1
+    if (!exeAsset || isSameVersion) {
+      const latestRes = await showGentleModal({
+        title: '你已经是最新版本啦~~~',
+        desc: `当前版本：v${pkg.version}\n最近检查时间：${new Date().toLocaleTimeString('zh-CN')}`,
+        primaryText: '好哒',
+        extraText: '修改更新密码'
+      });
+      if (latestRes.action === 'extra') return checkForUpdates(true);
+      return { status: 'latest' };
+    }
+
+    const choice = await showGentleModal({
+      title: '发现 Mellow 新版本',
+      desc: `当前版本：v${pkg.version}\n最新构建：${release.name || release.tag_name}\n更新时间：${publishedText}\n安装包：${exeAsset.name}`,
+      primaryText: '立即下载并安装',
+      secondaryText: '稍后再说',
+      extraText: '修改更新密码'
     });
 
-    if (exeAsset && choice.response === 0) {
+    if (choice.action === 'extra') return checkForUpdates(true);
+
+    if (choice.action === 'primary') {
       sendToContent('toast', '正在后台下载安装包，请稍候...');
       const dest = path.join(app.getPath('temp'), exeAsset.name);
-      await downloadFile(exeAsset.browser_download_url, dest);
+      await downloadPrivateAsset(exeAsset.url, dest, token);
+      saveConfig({ lastReleasePublishedAt: publishedAt });
       const child = spawn(dest, [], { detached: true, stdio: 'ignore' });
       child.unref();
       isQuitting = true;
       app.quit();
       return { status: 'installing' };
-    } else if ((exeAsset && choice.response === 1) || (!exeAsset && choice.response === 0)) {
-      if (release.html_url) shell.openExternal(release.html_url);
-      return { status: 'opened-page' };
     }
     return { status: 'cancelled' };
   } catch (err) {
-    dialog.showMessageBox(mainWindow, {
-      type: 'warning',
+    const errRes = await showGentleModal({
       title: '检查更新失败',
-      message: '暂时无法连接到 GitHub Releases',
-      detail: String(err.message || err)
+      desc: `暂时无法连接到私有更新通道（${err.message || err}）。\n如果密码失效或刚更换过 Token，可以点击左下角重新输入。`,
+      primaryText: '知道了',
+      extraText: '修改更新密码'
     });
+    if (errRes.action === 'extra') return checkForUpdates(true);
     return { status: 'error', error: err.message };
   }
 }
@@ -452,29 +652,8 @@ function createTray() {
   const iconPath = fs.existsSync(defaultIconIco) ? defaultIconIco : defaultIconPng;
   tray = new Tray(iconPath);
   tray.setToolTip('Mellow (Alt+Q 快速隐藏/显示)');
-
-  const updateTrayMenu = () => {
-    const cfg = loadConfig();
-    const contextMenu = Menu.buildFromTemplate([
-      { label: '显示 / 隐藏窗口 (Alt+Q)', click: () => toggleWindowVisibility() },
-      { label: '返回主页 (Alt+Home)', click: () => { if (mainWindow && contentView) { mainWindow.show(); contentView.webContents.loadFile(homeFile); } } },
-      { label: '全屏沉浸 (F11)', click: () => { if (mainWindow) { mainWindow.show(); toggleImmersive(); } } },
-      {
-        label: '窗口置顶 (Ctrl+Shift+T)',
-        type: 'checkbox',
-        checked: !!cfg.alwaysOnTop,
-        click: () => toggleAlwaysOnTop()
-      },
-      { type: 'separator' },
-      { label: '检查更新 (Ctrl+Shift+U)', click: () => checkForUpdates() },
-      { label: '退出 Mellow (Ctrl+Q)', click: () => { isQuitting = true; app.quit(); } }
-    ]);
-    tray.setContextMenu(contextMenu);
-  };
-
-  updateTrayMenu();
   tray.on('click', () => toggleWindowVisibility());
-  tray.on('right-click', () => updateTrayMenu());
+  tray.on('right-click', () => showCustomTrayMenu());
 }
 
 function createWindow() {
@@ -519,7 +698,6 @@ function createWindow() {
   });
 
   mainWindow.contentView.addChildView(contentView);
-
   mainWindow.loadFile(shellFile);
   contentView.webContents.loadFile(homeFile);
 
@@ -529,7 +707,7 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => {
     layoutContentView();
     mainWindow.show();
-    setTimeout(samplePageColorAndSync, 260);
+    setTimeout(samplePageColorAndSync, 240);
   });
 
   const relayout = () => {
@@ -537,12 +715,17 @@ function createWindow() {
     setTimeout(layoutContentView, 50);
   };
 
+  let resizeTimer = null;
   mainWindow.on('resize', () => {
     layoutContentView();
     if (!mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
-      const [width, height] = mainWindow.getSize();
-      const baseWidth = Math.max(420, width - (SIDEBAR_WIDTHS[sidebarMode] || 0));
-      saveConfig({ width: baseWidth, height });
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        const [width, height] = mainWindow.getSize();
+        const baseWidth = Math.max(420, width - (SIDEBAR_WIDTHS[sidebarMode] || 0));
+        saveConfig({ width: baseWidth, height });
+      }, 350);
     }
   });
   mainWindow.on('maximize', relayout);
@@ -564,33 +747,50 @@ function createWindow() {
   const cwc = contentView.webContents;
   cwc.on('did-finish-load', () => {
     const latest = loadConfig();
-    if (latest.zoomFactor) {
-      cwc.setZoomFactor(latest.zoomFactor);
-    }
-    setTimeout(samplePageColorAndSync, 180);
-    setTimeout(samplePageColorAndSync, 900);
-    setTimeout(samplePageColorAndSync, 2200);
+    if (latest.zoomFactor) cwc.setZoomFactor(latest.zoomFactor);
+    setTimeout(samplePageColorAndSync, 220);
   });
 
   cwc.on('did-navigate', () => {
     setTimeout(samplePageColorAndSync, 350);
   });
 
-  const themePoll = setInterval(() => {
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
-      samplePageColorAndSync();
-    }
-  }, 2500);
+  // 点击右上角 × 弹出 Gemini 温柔风确认框：最小化到系统托盘 / 直接退出
+  mainWindow.on('close', async (e) => {
+    if (isQuitting) return;
+    e.preventDefault();
 
-  mainWindow.on('close', (e) => {
-    if (!isQuitting) {
-      e.preventDefault();
+    const latestCfg = loadConfig();
+    if (latestCfg.closeAction === 'tray') {
       mainWindow.hide();
+      return;
+    }
+    if (latestCfg.closeAction === 'quit') {
+      isQuitting = true;
+      app.quit();
+      return;
+    }
+
+    const res = await showGentleModal({
+      title: '关闭 Mellow 窗口',
+      desc: '要把 Mellow 最小化到右下角系统托盘继续在后台陪伴，还是直接退出呢？',
+      showRemember: true,
+      rememberLabel: '记住我的选择',
+      primaryText: '最小化到系统托盘',
+      secondaryText: '直接退出'
+    });
+
+    if (res.action === 'primary') {
+      if (res.remember) saveConfig({ closeAction: 'tray' });
+      mainWindow.hide();
+    } else if (res.action === 'secondary') {
+      if (res.remember) saveConfig({ closeAction: 'quit' });
+      isQuitting = true;
+      app.quit();
     }
   });
 
   mainWindow.on('closed', () => {
-    clearInterval(themePoll);
     contentView = null;
     mainWindow = null;
   });
@@ -684,18 +884,11 @@ app.whenReady().then(() => {
 
   createWindow();
   createTray();
-
   globalShortcut.register('Alt+Q', () => toggleWindowVisibility());
 });
 
-app.on('will-quit', () => {
-  globalShortcut.unregisterAll();
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
-
+app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
   else if (mainWindow) mainWindow.show();
