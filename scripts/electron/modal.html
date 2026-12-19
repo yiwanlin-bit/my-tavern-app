@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    @font-face {
+      font-family: 'HarmonyOS Sans';
+      src: url('mellow-asset://fonts/HarmonyOS_Sans_SC_Medium.ttf') format('truetype');
+      font-weight: 400 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    :root {
+      --card-bg: #ffffff;
+      --surface: #f4f5f7;
+      --surface-hover: #e8eaed;
+      --ink: #1f1f1f;
+      --muted: #6e6d68;
+      --border: rgba(0, 0, 0, 0.08);
+      --accent: #1f1f1f;
+      --accent-text: #ffffff;
+      --link: #1a73e8;
+    }
+    :root.dark {
+      --card-bg: #1e1f20;
+      --surface: #2d2e30;
+      --surface-hover: #38393c;
+      --ink: #e3e3e3;
+      --muted: #9aa0a6;
+      --border: rgba(255, 255, 255, 0.10);
+      --accent: #8ab4f8;
+      --accent-text: #131314;
+      --link: #8ab4f8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.24);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'HarmonyOS Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      overflow: hidden;
+    }
+    .card {
+      width: min(376px, calc(100vw - 32px));
+      background: var(--card-bg);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 24px 24px 20px;
+      box-shadow: 0 20px 56px rgba(0, 0, 0, 0.22);
+      animation: popIn 0.16s cubic-bezier(0.2, 0, 0, 1);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: scale(0.95) translateY(6px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .title {
+      font-size: 17px;
+      font-weight: 500;
+      line-height: 1.4;
+      margin-bottom: 8px;
+    }
+    .desc {
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.65;
+      white-space: pre-line;
+    }
+    .input-wrap {
+      margin-top: 14px;
+      display: none;
+    }
+    .input-wrap.show { display: block; }
+    .token-input {
+      width: 100%;
+      height: 42px;
+      padding: 0 14px;
+      border-radius: 14px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 13.5px;
+      outline: none;
+    }
+    .token-input:focus {
+      border-color: var(--link);
+    }
+    .check-row {
+      margin-top: 14px;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .check-row.show { display: inline-flex; }
+    .check-row input {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--link);
+      cursor: pointer;
+    }
+    .actions {
+      margin-top: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .extra-link {
+      margin-right: auto;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 8px;
+      display: none;
+    }
+    .extra-link.show { display: inline-block; }
+    .extra-link:hover {
+      color: var(--link);
+      background: var(--surface);
+    }
+    .btn {
+      height: 38px;
+      padding: 0 18px;
+      border: none;
+      border-radius: 19px;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s, background-color 0.15s;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+    .btn-primary:hover { opacity: 0.88; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .btn-secondary:hover { background: var(--surface-hover); }
+  </style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="title" id="title"></div>
+    <div class="desc" id="desc"></div>
+
+    <div class="input-wrap" id="input-wrap">
+      <input class="token-input" id="token-input" type="password" placeholder="粘贴你的 GitHub Token (github_pat_...)" autocomplete="off" />
+    </div>
+
+    <label class="check-row" id="check-row">
+      <input type="checkbox" id="remember-check" />
+      <span id="check-label">记住我的选择</span>
+    </label>
+
+    <div class="actions">
+      <button class="extra-link" id="extra-link" type="button"></button>
+      <button class="btn btn-secondary" id="btn-secondary" type="button"></button>
+      <button class="btn btn-primary" id="btn-primary" type="button"></button>
+    </div>
+  </div>
+
+  <script>
+    let currentCfg = null;
+    const titleEl = document.getElementById('title');
+    const descEl = document.getElementById('desc');
+    const inputWrap = document.getElementById('input-wrap');
+    const tokenInput = document.getElementById('token-input');
+    const checkRow = document.getElementById('check-row');
+    const rememberCheck = document.getElementById('remember-check');
+    const checkLabel = document.getElementById('check-label');
+    const extraLink = document.getElementById('extra-link');
+    const btnPrimary = document.getElementById('btn-primary');
+    const btnSecondary = document.getElementById('btn-secondary');
+
+    function finish(action) {
+      window.mellowModal.resolve({
+        action,
+        token: tokenInput.value.trim(),
+        remember: rememberCheck.checked
+      });
+    }
+
+    window.mellowModal.onInit((cfg) => {
+      currentCfg = cfg || {};
+      document.documentElement.classList.toggle('dark', !!cfg.isDark);
+      titleEl.textContent = cfg.title || '';
+      descEl.textContent = cfg.desc || '';
+
+      inputWrap.classList.toggle('show', !!cfg.showInput);
+      tokenInput.value = '';
+      if (cfg.placeholder) tokenInput.placeholder = cfg.placeholder;
+
+      checkRow.classList.toggle('show', !!cfg.showRemember);
+      rememberCheck.checked = false;
+      if (cfg.rememberLabel) checkLabel.textContent = cfg.rememberLabel;
+
+      if (cfg.extraText) {
+        extraLink.textContent = cfg.extraText;
+        extraLink.classList.add('show');
+      } else {
+        extraLink.classList.remove('show');
+      }
+
+      if (cfg.secondaryText) {
+        btnSecondary.textContent = cfg.secondaryText;
+        btnSecondary.style.display = 'inline-block';
+      } else {
+        btnSecondary.style.display = 'none';
+      }
+
+      btnPrimary.textContent = cfg.primaryText || '确定';
+      if (cfg.showInput) setTimeout(() => tokenInput.focus(), 60);
+    });
+
+    btnPrimary.onclick = () => finish('primary');
+    btnSecondary.onclick = () => finish('secondary');
+    extraLink.onclick = () => finish('extra');
+
+    tokenInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') finish('primary');
+      if (e.key === 'Escape') finish('cancel');
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') finish('cancel');
+    });
+    document.body.addEventListener('click', (e) => {
+      if (e.target === document.body) finish('cancel');
+    });
+  </script>
+</body>
+</html>
