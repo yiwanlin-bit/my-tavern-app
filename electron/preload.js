@@ -29,6 +29,70 @@ function injectGlobalFont() {
   (document.head || document.documentElement).appendChild(style);
 }
 
+// 轻量级事件驱动主题感知：监听样式表注入、背景/加载遮罩变化，平时零开销，不扫描聊天内容
+let notifyTimer = null;
+function notifyThemeChange(delay = 500) {
+  if (notifyTimer) clearTimeout(notifyTimer);
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    ipcRenderer.send('page-visual-changed');
+  }, delay);
+}
+
+function setupThemeObservers() {
+  const attrOpt = { attributes: true, attributeFilter: ['class', 'style'] };
+
+  // 1. 监听 <head> 内样式表和自定义 CSS 的注入或修改（酒馆 UI 美化核心入口）
+  if (document.head) {
+    new MutationObserver(() => notifyThemeChange(450)).observe(document.head, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+
+  // 2. 监听 <html> 与 <body> 的主题 class/style 变化，以及顶层遮罩（如 #preloader）移除
+  if (document.documentElement) {
+    new MutationObserver(() => notifyThemeChange(400)).observe(document.documentElement, attrOpt);
+  }
+
+  const watchedSpecialIds = new Set();
+  const watchSpecialEl = (id) => {
+    if (watchedSpecialIds.has(id)) return;
+    const el = document.getElementById(id);
+    if (!el) return;
+    watchedSpecialIds.add(id);
+    new MutationObserver(() => notifyThemeChange(350)).observe(el, attrOpt);
+  };
+
+  if (document.body) {
+    new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type === 'attributes') {
+          notifyThemeChange(400);
+          return;
+        }
+        if (m.type === 'childList') {
+          for (const node of [...m.addedNodes, ...m.removedNodes]) {
+            if (node.nodeType === 1) {
+              const id = node.id || '';
+              if (id === 'preloader' || id === 'bg1' || id === 'bg_custom' || node.tagName === 'STYLE' || node.tagName === 'LINK') {
+                notifyThemeChange(350);
+                if (id) watchSpecialEl(id);
+              }
+            }
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, attributes: true, attributeFilter: ['class', 'style'] });
+
+    ['preloader', 'bg1', 'bg_custom'].forEach(watchSpecialEl);
+  }
+
+  // 页面完全 load 后通知一次
+  window.addEventListener('load', () => notifyThemeChange(500), { once: true });
+}
+
 let toastEl = null;
 let toastTimer = null;
 
@@ -80,8 +144,13 @@ function showToast(msg) {
 
 ipcRenderer.on('toast', (_e, msg) => showToast(msg));
 
-if (document.readyState === 'loading') {
-  window.addEventListener('DOMContentLoaded', injectGlobalFont);
-} else {
+function boot() {
   injectGlobalFont();
+  setupThemeObservers();
+}
+
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
 }

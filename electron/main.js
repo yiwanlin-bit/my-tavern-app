@@ -203,9 +203,22 @@ function setSidebarMode(nextMode) {
 // 仅在页面加载/切换时采样一次，不做定时轮询，省内存不掉帧
 let sampleLock = false;
 let sampleTimers = [];
+let lastSampleTs = 0;
+let visualDebounceTimer = null;
+
 function scheduleThemeSampleBurst() {
   sampleTimers.forEach(t => clearTimeout(t));
-  sampleTimers = [300, 1200, 2600, 4500].map(ms => setTimeout(samplePageColorAndSync, ms));
+  sampleTimers = [400, 1500, 3500, 6500, 10000].map(ms => setTimeout(samplePageColorAndSync, ms));
+}
+
+function requestThrottledSample() {
+  if (visualDebounceTimer) clearTimeout(visualDebounceTimer);
+  const elapsed = Date.now() - lastSampleTs;
+  const wait = elapsed < 900 ? (900 - elapsed) : 120;
+  visualDebounceTimer = setTimeout(() => {
+    visualDebounceTimer = null;
+    samplePageColorAndSync();
+  }, wait);
 }
 async function samplePageColorAndSync() {
   if (sampleLock || !mainWindow || mainWindow.isDestroyed() || !contentView) return;
@@ -222,6 +235,7 @@ async function samplePageColorAndSync() {
   }
 
   sampleLock = true;
+  lastSampleTs = Date.now();
   try {
     const bounds = contentView.getBounds();
     if (bounds.width < 120 || bounds.height < 40) return;
@@ -757,6 +771,10 @@ function createWindow() {
     scheduleThemeSampleBurst();
   });
 
+  cwc.on('did-stop-loading', () => {
+    requestThrottledSample();
+  });
+
   cwc.on('did-navigate', () => {
     scheduleThemeSampleBurst();
   });
@@ -817,6 +835,7 @@ ipcMain.handle('get-ui-state', () => {
   };
 });
 
+ipcMain.on('page-visual-changed', () => requestThrottledSample());
 ipcMain.handle('set-sidebar-mode', (_e, mode) => setSidebarMode(mode));
 ipcMain.handle('cycle-theme-mode', () => cycleThemeMode());
 ipcMain.handle('toggle-immersive', () => toggleImmersive());
