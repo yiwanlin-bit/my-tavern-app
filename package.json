@@ -1,11 +1,12 @@
 {
   "name": "mellow-desktop",
-  "version": "1.5.3",
+  "version": "1.5.5",
   "description": "Mellow SillyTavern Windows Desktop Client",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win nsis --publish never"
+    "build:win": "electron-builder --win nsis --publish never",
+    "postinstall": "node -e \"require('fs').writeFileSync('assets/build-meta.json', JSON.stringify({version:require('./package.json').version,builtAt:new Date().toISOString()}))\""
   },
   "devDependencies": {
     "electron": "^31.0.0",

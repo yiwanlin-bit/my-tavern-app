@@ -22,5 +22,6 @@ contextBridge.exposeInMainWorld('mellowShell', {
   onImmersiveChanged: (cb) => ipcRenderer.on('immersive-changed', (_e, active) => cb(active)),
   onPinUpdated: (cb) => ipcRenderer.on('pin-updated', (_e, pinned) => cb(pinned)),
   onZoomUpdated: (cb) => ipcRenderer.on('zoom-updated', (_e, factor) => cb(factor)),
-  onOpacityUpdated: (cb) => ipcRenderer.on('opacity-updated', (_e, val) => cb(val))
+  onOpacityUpdated: (cb) => ipcRenderer.on('opacity-updated', (_e, val) => cb(val)),
+  onViewStateChanged: (cb) => ipcRenderer.on('view-state-changed', (_e, data) => cb(data))
 });

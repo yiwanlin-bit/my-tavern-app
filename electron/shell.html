@@ -358,17 +358,17 @@
         </button>
         <div class="brand-wrap">
           <span class="brand-name">Mellow</span>
-          <span class="brand-ver" id="brand-ver">v1.5.3</span>
+          <span class="brand-ver" id="brand-ver">v1.5.5</span>
         </div>
       </div>
     </div>
 
     <div class="sidebar-scroll">
       <div class="group-title">导航</div>
-      <button class="menu-item" id="btn-home" title="返回主页 (Alt+Home)">
+      <button class="menu-item" id="btn-home" title="返回主页，当前酒馆在后台保持运行 (Alt+Home)">
         <span class="item-left">
           <span class="item-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg></span>
-          <span class="item-label">返回主页</span>
+          <span class="item-label" id="home-label">返回主页</span>
         </span>
         <kbd class="shortcut">Alt+Home</kbd>
       </button>
@@ -593,6 +593,26 @@
     api.onZoomUpdated((factor) => {
       zoomValEl.textContent = Math.round(factor * 100) + '%';
     });
+    const homeBtn = document.getElementById('btn-home');
+    const homeLabelEl = document.getElementById('home-label');
+
+    function renderViewState(data) {
+      if (!data) return;
+      const canResume = data.viewMode === 'home' && !!(data.runningTavern && data.runningTavern.url);
+      homeBtn.classList.toggle('active', canResume);
+      if (canResume) {
+        homeLabelEl.textContent = '回到酒馆';
+        homeBtn.title = `回到后台运行中的酒馆：${data.runningTavern.name || ''} (Alt+Home)`;
+      } else {
+        homeLabelEl.textContent = '返回主页';
+        homeBtn.title = data.runningTavern
+          ? '返回主页，当前酒馆在后台保持运行 (Alt+Home)'
+          : '返回主页 (Alt+Home)';
+      }
+    }
+
+    api.onViewStateChanged(renderViewState);
+
     api.onOpacityUpdated((val) => {
       const pct = Math.round(val * 100);
       opacityRange.value = pct;
@@ -601,7 +621,8 @@
 
     api.getInitialState().then((st) => {
       if (!st) return;
-      document.getElementById('brand-ver').textContent = 'v' + (st.appVersion || '1.5.3');
+      document.getElementById('brand-ver').textContent = 'v' + (st.appVersion || '1.5.5');
+      renderViewState({ viewMode: st.viewMode || 'home', runningTavern: st.runningTavern || null });
       renderSidebarMode(st.sidebarMode || 'closed');
       document.body.classList.toggle('immersive', !!st.isFullScreen);
       immersiveBtn.classList.toggle('active', !!st.isFullScreen);

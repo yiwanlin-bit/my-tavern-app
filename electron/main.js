@@ -92,7 +92,12 @@ function loadUpdateToken() {
 }
 
 let mainWindow = null;
-let contentView = null;
+let homeView = null;
+let tavernView = null;
+let activeViewMode = 'home'; // 'home' | 'tavern'
+let activeTavern = null; // { id: string, name: string, url: string }
+let tavernLoadFailed = false;
+let lastTavernTheme = null;
 let tray = null;
 let trayMenuWin = null;
 let activeModalWin = null;
@@ -106,6 +111,33 @@ let currentShellTheme = {
   hover: 'rgba(0, 0, 0, 0.06)',
   isDark: false
 };
+
+function hasLiveTavern() {
+  return Boolean(
+    tavernView &&
+    tavernView.webContents &&
+    !tavernView.webContents.isDestroyed() &&
+    activeTavern &&
+    activeTavern.url
+  );
+}
+
+function getActiveContentView() {
+  if (activeViewMode === 'tavern' && hasLiveTavern()) {
+    return tavernView;
+  }
+  return homeView;
+}
+
+function normalizeTavernUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    u.hash = '';
+    return u.toString().replace(/\/$/, '');
+  } catch {
+    return String(raw || '').trim().replace(/\/$/, '');
+  }
+}
 
 function rgbToHex(r, g, b) {
   return '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
@@ -129,10 +161,26 @@ function sendToShell(channel, payload) {
   }
 }
 
-function sendToContent(channel, payload) {
-  if (contentView && contentView.webContents && !contentView.webContents.isDestroyed()) {
-    contentView.webContents.send(channel, payload);
+function sendToHome(channel, payload) {
+  if (homeView && homeView.webContents && !homeView.webContents.isDestroyed()) {
+    homeView.webContents.send(channel, payload);
   }
+}
+
+function sendToContent(channel, payload) {
+  const target = getActiveContentView();
+  if (target && target.webContents && !target.webContents.isDestroyed()) {
+    target.webContents.send(channel, payload);
+  }
+}
+
+function syncRunningViewState() {
+  const running = hasLiveTavern() ? { ...activeTavern } : null;
+  sendToShell('view-state-changed', {
+    viewMode: activeViewMode,
+    runningTavern: running
+  });
+  sendToHome('running-tavern-state', running);
 }
 
 function applyShellTheme(theme) {
@@ -152,17 +200,19 @@ function applyShellTheme(theme) {
 }
 
 function layoutContentView() {
-  if (!mainWindow || mainWindow.isDestroyed() || !contentView) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   const [width, height] = mainWindow.getContentSize();
   const isFs = mainWindow.isFullScreen();
   const top = isFs ? 0 : TITLEBAR_HEIGHT;
   const left = SIDEBAR_WIDTHS[sidebarMode] || 0;
-  contentView.setBounds({
+  const rect = {
     x: left,
     y: top,
     width: Math.max(0, width - left),
     height: Math.max(0, height - top)
-  });
+  };
+  if (homeView) homeView.setBounds(rect);
+  if (tavernView) tavernView.setBounds(rect);
 }
 
 function setSidebarMode(nextMode) {
@@ -221,7 +271,8 @@ function requestThrottledSample() {
   }, wait);
 }
 async function samplePageColorAndSync() {
-  if (sampleLock || !mainWindow || mainWindow.isDestroyed() || !contentView) return;
+  const targetView = getActiveContentView();
+  if (sampleLock || !mainWindow || mainWindow.isDestroyed() || !targetView) return;
   if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
 
   const cfg = loadConfig();
@@ -237,11 +288,11 @@ async function samplePageColorAndSync() {
   sampleLock = true;
   lastSampleTs = Date.now();
   try {
-    const bounds = contentView.getBounds();
+    const bounds = targetView.getBounds();
     if (bounds.width < 120 || bounds.height < 40) return;
     const sampleX = Math.max(16, Math.floor(bounds.width * 0.28));
     const sampleW = Math.min(120, Math.max(40, bounds.width - sampleX - 16));
-    const img = await contentView.webContents.capturePage({ x: sampleX, y: 4, width: sampleW, height: 10 });
+    const img = await targetView.webContents.capturePage({ x: sampleX, y: 4, width: sampleW, height: 10 });
     const buf = img.toBitmap();
     if (!buf || buf.length < 16) return;
 
@@ -253,10 +304,178 @@ async function samplePageColorAndSync() {
     if (rs.length < 10) return;
     rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
     const mid = Math.floor(rs.length / 2);
-    applyShellTheme(buildThemeFromRgb(rs[mid], gs[mid], bs[mid]));
+    const sampled = buildThemeFromRgb(rs[mid], gs[mid], bs[mid]);
+    if (targetView === tavernView && activeViewMode === 'tavern') {
+      lastTavernTheme = sampled;
+    }
+    applyShellTheme(sampled);
   } catch (e) {
   } finally {
     sampleLock = false;
+  }
+}
+
+function setActiveView(nextMode) {
+  if (!mainWindow || mainWindow.isDestroyed()) return activeViewMode;
+  const targetMode = (nextMode === 'tavern' && hasLiveTavern()) ? 'tavern' : 'home';
+  activeViewMode = targetMode;
+
+  const cfg = loadConfig();
+  if (targetMode === 'tavern' && tavernView) {
+    if (typeof tavernView.setVisible === 'function') tavernView.setVisible(true);
+    mainWindow.contentView.addChildView(tavernView);
+    if (homeView && typeof homeView.setVisible === 'function') homeView.setVisible(false);
+    layoutContentView();
+    if (!tavernView.webContents.isDestroyed()) tavernView.webContents.focus();
+    if (cfg.themeMode === 'auto' && lastTavernTheme) {
+      applyShellTheme(lastTavernTheme);
+    }
+    setTimeout(samplePageColorAndSync, 100);
+    setTimeout(samplePageColorAndSync, 420);
+  } else {
+    if (homeView) {
+      if (typeof homeView.setVisible === 'function') homeView.setVisible(true);
+      mainWindow.contentView.addChildView(homeView);
+    }
+    if (tavernView && typeof tavernView.setVisible === 'function') tavernView.setVisible(false);
+    layoutContentView();
+    if (homeView && homeView.webContents && !homeView.webContents.isDestroyed()) {
+      homeView.webContents.focus();
+    }
+    if (cfg.themeMode === 'auto') {
+      applyShellTheme(buildThemeFromRgb(255, 255, 255));
+    } else {
+      samplePageColorAndSync();
+    }
+    setTimeout(samplePageColorAndSync, 120);
+  }
+
+  syncRunningViewState();
+  return activeViewMode;
+}
+
+function ensureTavernView() {
+  if (tavernView && tavernView.webContents && !tavernView.webContents.isDestroyed()) {
+    return tavernView;
+  }
+  tavernView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false
+    }
+  });
+  mainWindow.contentView.addChildView(tavernView);
+  layoutContentView();
+
+  const twc = tavernView.webContents;
+  attachShortcuts(twc);
+  const cfg = loadConfig();
+  if (cfg.zoomFactor) twc.setZoomFactor(cfg.zoomFactor);
+
+  twc.on('did-fail-load', (_e, errorCode, _desc, _url, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) {
+      tavernLoadFailed = true;
+    }
+  });
+
+  twc.on('did-finish-load', () => {
+    const latest = loadConfig();
+    if (latest.zoomFactor) twc.setZoomFactor(latest.zoomFactor);
+    const curUrl = String(twc.getURL() || '');
+    if (curUrl && !curUrl.startsWith('chrome-error://')) {
+      tavernLoadFailed = false;
+    }
+    if (activeViewMode === 'tavern') scheduleThemeSampleBurst();
+  });
+
+  twc.on('did-stop-loading', () => {
+    if (activeViewMode === 'tavern') requestThrottledSample();
+  });
+
+  twc.on('did-navigate', (_e, url) => {
+    if (url && !String(url).startsWith('chrome-error://')) {
+      tavernLoadFailed = false;
+    }
+    if (activeViewMode === 'tavern') scheduleThemeSampleBurst();
+  });
+
+  return tavernView;
+}
+
+function destroyTavernView() {
+  if (tavernView) {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.contentView.removeChildView(tavernView);
+      }
+    } catch (_) {}
+    try {
+      if (tavernView.webContents && !tavernView.webContents.isDestroyed()) {
+        tavernView.webContents.close();
+      }
+    } catch (_) {}
+  }
+  tavernView = null;
+  activeTavern = null;
+  tavernLoadFailed = false;
+  lastTavernTheme = null;
+  if (activeViewMode !== 'home') {
+    setActiveView('home');
+  } else {
+    syncRunningViewState();
+  }
+}
+
+function openOrResumeTavern(payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return { success: false };
+  const targetUrl = normalizeTavernUrl(payload && payload.url);
+  if (!targetUrl) return { success: false };
+
+  if (hasLiveTavern() && activeTavern.url === targetUrl) {
+    const curUrl = String(tavernView.webContents.getURL() || '');
+    const isErrorPage = tavernLoadFailed || !curUrl || curUrl === 'about:blank' || curUrl.startsWith('chrome-error://');
+    activeTavern = {
+      id: (payload && payload.id) || activeTavern.id || '',
+      name: (payload && payload.name) || activeTavern.name || targetUrl,
+      url: targetUrl
+    };
+    if (!isErrorPage) {
+      setActiveView('tavern');
+      return { success: true, resumed: true };
+    }
+    tavernLoadFailed = false;
+    setActiveView('tavern');
+    tavernView.webContents.loadURL(targetUrl);
+    return { success: true, resumed: false };
+  }
+
+  ensureTavernView();
+  tavernLoadFailed = false;
+  lastTavernTheme = null;
+  activeTavern = {
+    id: (payload && payload.id) || '',
+    name: (payload && payload.name) || targetUrl,
+    url: targetUrl
+  };
+  setActiveView('tavern');
+  tavernView.webContents.loadURL(targetUrl);
+  return { success: true, resumed: false };
+}
+
+function toggleHomeAndTavern() {
+  if (activeViewMode === 'tavern') {
+    setActiveView('home');
+  } else if (hasLiveTavern()) {
+    setActiveView('tavern');
+  }
+}
+
+function reloadActivePage() {
+  const target = getActiveContentView();
+  if (target && target.webContents && !target.webContents.isDestroyed()) {
+    target.webContents.reload();
   }
 }
 
@@ -395,9 +614,10 @@ ipcMain.on('tray-action', (_e, act) => {
   }
   if (act === 'toggle-visible') toggleWindowVisibility();
   else if (act === 'go-home') {
-    if (mainWindow && contentView) {
+    if (mainWindow) {
       mainWindow.show();
-      contentView.webContents.loadFile(homeFile);
+      mainWindow.focus();
+      setActiveView('home');
     }
   } else if (act === 'toggle-immersive') {
     if (mainWindow) { mainWindow.show(); toggleImmersive(); }
@@ -422,9 +642,23 @@ function cycleThemeMode() {
   return next;
 }
 
-function applyZoom(wc, factor) {
+function getCurrentZoomFactor() {
+  const target = getActiveContentView();
+  if (target && target.webContents && !target.webContents.isDestroyed()) {
+    return target.webContents.getZoomFactor();
+  }
+  const cfg = loadConfig();
+  return cfg.zoomFactor || 1.0;
+}
+
+function applyZoom(factor) {
   const clamped = Math.max(0.5, Math.min(3.0, Math.round(factor * 100) / 100));
-  wc.setZoomFactor(clamped);
+  if (homeView && homeView.webContents && !homeView.webContents.isDestroyed()) {
+    homeView.webContents.setZoomFactor(clamped);
+  }
+  if (tavernView && tavernView.webContents && !tavernView.webContents.isDestroyed()) {
+    tavernView.webContents.setZoomFactor(clamped);
+  }
   saveConfig({ zoomFactor: clamped });
   sendToShell('zoom-updated', clamped);
   sendToContent('toast', '页面缩放：' + Math.round(clamped * 100) + '%');
@@ -465,22 +699,49 @@ function toggleAlwaysOnTop() {
 }
 
 async function clearCacheAndReload() {
-  if (!contentView) return { success: false };
+  const active = getActiveContentView();
+  if (!active || !active.webContents || active.webContents.isDestroyed()) return { success: false };
   try {
-    sendToContent('toast', '正在清除缓存...');
-    await contentView.webContents.session.clearCache();
-    contentView.webContents.reloadIgnoringCache();
+    sendToContent('toast', '正在清除缓存并刷新...');
+    await active.webContents.session.clearCache();
+    if (hasLiveTavern()) {
+      tavernView.webContents.reloadIgnoringCache();
+    }
+    if (active === homeView && homeView && homeView.webContents && !homeView.webContents.isDestroyed()) {
+      homeView.webContents.reloadIgnoringCache();
+    }
     return { success: true };
   } catch (e) {
     return { success: false, error: e.message };
   }
 }
 
+function loadBuildMeta() {
+  try {
+    const metaPath = path.join(assetsDir, 'build-meta.json');
+    if (fs.existsSync(metaPath)) {
+      return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    }
+  } catch (e) {}
+  return {};
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
 function fetchJson(url, token) {
   return new Promise((resolve, reject) => {
     const headers = {
       'User-Agent': `Mellow-Desktop/${pkg.version}`,
-      'Accept': 'application/vnd.github+json'
+      'Accept': 'application/vnd.github+json',
+      'Cache-Control': 'no-cache'
     };
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -558,17 +819,47 @@ async function checkForUpdates(forceAskToken = false) {
   try {
     sendToContent('toast', '正在检查 Mellow 更新...');
     const release = await fetchJson(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, token);
-    const exeAsset = (release.assets || []).find(a => a.name && a.name.toLowerCase().endsWith('.exe'));
-    const publishedAt = release.published_at || '';
-    const publishedText = publishedAt ? new Date(publishedAt).toLocaleString('zh-CN') : '未知时间';
+    const exeAssets = (release.assets || []).filter(a => a.name && a.name.toLowerCase().endsWith('.exe'));
+    exeAssets.sort((a, b) => {
+      const aMellow = a.name.toLowerCase().includes('mellow') ? 1 : 0;
+      const bMellow = b.name.toLowerCase().includes('mellow') ? 1 : 0;
+      if (aMellow !== bMellow) return bMellow - aMellow;
+      return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
+    });
+    const exeAsset = exeAssets[0];
+
+    // 优先读取 .exe 安装包本身的真实最新上传时间（避免固定 latest 标签复用导致 release.published_at 一直停留在昨天）
+    const assetTime = exeAsset ? (exeAsset.updated_at || exeAsset.created_at || '') : '';
+    const effectiveTime = assetTime || release.published_at || '';
+    const publishedText = effectiveTime ? new Date(effectiveTime).toLocaleString('zh-CN') : '未知时间';
+    const assetStamp = exeAsset
+      ? `${exeAsset.id || ''}:${exeAsset.updated_at || ''}:${exeAsset.size || ''}`
+      : effectiveTime;
+
     const cfg = loadConfig();
+    const buildMeta = loadBuildMeta();
+    const builtAtMs = buildMeta.builtAt ? Date.parse(buildMeta.builtAt) : 0;
+    const effectiveMs = effectiveTime ? Date.parse(effectiveTime) : 0;
 
-    // 对比版本：若当前发布时间与上次已安装版本一致，或没有发现新构建，温柔提示已是最新版
-    const remoteVerMatch = String(release.name || release.tag_name || '').match(/(\d+\.\d+\.\d+)/);
-    const isSameVersion = (remoteVerMatch && remoteVerMatch[1] === pkg.version) ||
-      (cfg.lastReleasePublishedAt && publishedAt && cfg.lastReleasePublishedAt === publishedAt);
+    const verSource = `${release.tag_name || ''} ${release.name || ''} ${exeAsset ? exeAsset.name : ''}`;
+    const remoteVerMatch = verSource.match(/(\d+\.\d+\.\d+)/);
+    const remoteVer = remoteVerMatch ? remoteVerMatch[1] : null;
 
-    if (!exeAsset || isSameVersion) {
+    let isAlreadyLatest = false;
+    if (remoteVer) {
+      isAlreadyLatest = compareSemver(remoteVer, pkg.version) <= 0;
+    } else {
+      const sameSavedStamp = Boolean(
+        (cfg.lastReleaseAssetStamp && cfg.lastReleaseAssetStamp === assetStamp) ||
+        (cfg.lastReleasePublishedAt && effectiveTime && cfg.lastReleasePublishedAt === effectiveTime)
+      );
+      const builtFromSameOrNewerRun = Boolean(
+        builtAtMs > 0 && effectiveMs > 0 && effectiveMs <= builtAtMs + 10 * 60 * 1000
+      );
+      isAlreadyLatest = sameSavedStamp || builtFromSameOrNewerRun;
+    }
+
+    if (!exeAsset || isAlreadyLatest) {
       const latestRes = await showGentleModal({
         title: '你已经是最新版本啦~~~',
         desc: `当前版本：v${pkg.version}\n最近检查时间：${new Date().toLocaleTimeString('zh-CN')}`,
@@ -579,9 +870,13 @@ async function checkForUpdates(forceAskToken = false) {
       return { status: 'latest' };
     }
 
+    const displayBuildName = remoteVer
+      ? `Mellow v${remoteVer}`
+      : (release.name || release.tag_name || '最新构建');
+
     const choice = await showGentleModal({
       title: '发现 Mellow 新版本',
-      desc: `当前版本：v${pkg.version}\n最新构建：${release.name || release.tag_name}\n更新时间：${publishedText}\n安装包：${exeAsset.name}`,
+      desc: `当前版本：v${pkg.version}\n最新构建：${displayBuildName}\n更新时间：${publishedText}\n安装包：${exeAsset.name}`,
       primaryText: '立即下载并安装',
       secondaryText: '稍后再说',
       extraText: '修改更新密码'
@@ -591,9 +886,13 @@ async function checkForUpdates(forceAskToken = false) {
 
     if (choice.action === 'primary') {
       sendToContent('toast', '正在后台下载安装包，请稍候...');
-      const dest = path.join(app.getPath('temp'), exeAsset.name);
+      const safeFileName = `Mellow-Update-${Date.now()}.exe`;
+      const dest = path.join(app.getPath('temp'), safeFileName);
       await downloadPrivateAsset(exeAsset.url, dest, token);
-      saveConfig({ lastReleasePublishedAt: publishedAt });
+      saveConfig({
+        lastReleasePublishedAt: effectiveTime,
+        lastReleaseAssetStamp: assetStamp
+      });
       const child = spawn(dest, [], { detached: true, stdio: 'ignore' });
       child.unref();
       isQuitting = true;
@@ -629,7 +928,7 @@ function attachShortcuts(wc) {
       clearCacheAndReload();
     } else if (input.key === 'F5' || (ctrl && !shift && !alt && key === 'r')) {
       event.preventDefault();
-      if (contentView) contentView.webContents.reload();
+      reloadActivePage();
     } else if (ctrl && !shift && !alt && key === 'b') {
       event.preventDefault();
       setSidebarMode(sidebarMode === 'closed' ? 'compact' : 'closed');
@@ -644,13 +943,13 @@ function attachShortcuts(wc) {
       checkForUpdates();
     } else if (ctrl && !alt && (input.key === '=' || input.key === '+')) {
       event.preventDefault();
-      if (contentView) applyZoom(contentView.webContents, contentView.webContents.getZoomFactor() + 0.1);
+      applyZoom(getCurrentZoomFactor() + 0.1);
     } else if (ctrl && !alt && input.key === '-') {
       event.preventDefault();
-      if (contentView) applyZoom(contentView.webContents, contentView.webContents.getZoomFactor() - 0.1);
+      applyZoom(getCurrentZoomFactor() - 0.1);
     } else if (ctrl && !alt && input.key === '0') {
       event.preventDefault();
-      if (contentView) applyZoom(contentView.webContents, 1.0);
+      applyZoom(1.0);
     } else if (ctrl && alt && input.key === 'ArrowUp') {
       event.preventDefault();
       applyOpacity(mainWindow.getOpacity() + 0.05);
@@ -659,7 +958,7 @@ function attachShortcuts(wc) {
       applyOpacity(mainWindow.getOpacity() - 0.05);
     } else if (alt && input.key === 'Home') {
       event.preventDefault();
-      if (contentView) contentView.webContents.loadFile(homeFile);
+      toggleHomeAndTavern();
     } else if (ctrl && !shift && !alt && key === 'q') {
       event.preventDefault();
       isQuitting = true;
@@ -678,9 +977,9 @@ function createTray() {
 
 function createWindow() {
   const cfg = loadConfig();
-  if (cfg.builtInIconRev !== '1.5.3') {
+  if (cfg.builtInIconRev !== '1.5.4') {
     cfg.customAppIcon = null;
-    saveConfig({ customAppIcon: null, builtInIconRev: '1.5.3' });
+    saveConfig({ customAppIcon: null, builtInIconRev: '1.5.4' });
   }
   const iconToUse = (cfg.customAppIcon && fs.existsSync(cfg.customAppIcon))
     ? cfg.customAppIcon
@@ -712,21 +1011,22 @@ function createWindow() {
     }
   });
 
-  contentView = new WebContentsView({
+  homeView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: false
+      backgroundThrottling: true
     }
   });
+  activeViewMode = 'home';
 
-  mainWindow.contentView.addChildView(contentView);
+  mainWindow.contentView.addChildView(homeView);
   mainWindow.loadFile(shellFile);
-  contentView.webContents.loadFile(homeFile);
+  homeView.webContents.loadFile(homeFile);
 
   attachShortcuts(mainWindow.webContents);
-  attachShortcuts(contentView.webContents);
+  attachShortcuts(homeView.webContents);
 
   mainWindow.once('ready-to-show', () => {
     layoutContentView();
@@ -768,19 +1068,16 @@ function createWindow() {
     setTimeout(samplePageColorAndSync, 180);
   });
 
-  const cwc = contentView.webContents;
-  cwc.on('did-finish-load', () => {
+  const hwc = homeView.webContents;
+  hwc.on('did-finish-load', () => {
     const latest = loadConfig();
-    if (latest.zoomFactor) cwc.setZoomFactor(latest.zoomFactor);
-    scheduleThemeSampleBurst();
+    if (latest.zoomFactor) hwc.setZoomFactor(latest.zoomFactor);
+    syncRunningViewState();
+    if (activeViewMode === 'home') scheduleThemeSampleBurst();
   });
 
-  cwc.on('did-stop-loading', () => {
-    requestThrottledSample();
-  });
-
-  cwc.on('did-navigate', () => {
-    scheduleThemeSampleBurst();
+  hwc.on('did-stop-loading', () => {
+    if (activeViewMode === 'home') requestThrottledSample();
   });
 
   // 点击右上角 × 弹出 Gemini 温柔风确认框：最小化到系统托盘 / 直接退出
@@ -819,7 +1116,10 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
-    contentView = null;
+    homeView = null;
+    tavernView = null;
+    activeTavern = null;
+    activeViewMode = 'home';
     mainWindow = null;
   });
 }
@@ -835,29 +1135,62 @@ ipcMain.handle('get-ui-state', () => {
     sidebarMode,
     isFullScreen: mainWindow ? mainWindow.isFullScreen() : false,
     appVersion: pkg.version,
-    sampledTheme: currentShellTheme
+    sampledTheme: currentShellTheme,
+    viewMode: activeViewMode,
+    runningTavern: hasLiveTavern() ? { ...activeTavern } : null
   };
 });
 
-ipcMain.on('page-visual-changed', () => requestThrottledSample());
+ipcMain.on('page-visual-changed', (event) => {
+  const active = getActiveContentView();
+  if (!active || event.sender !== active.webContents) return;
+  requestThrottledSample();
+});
 ipcMain.handle('set-sidebar-mode', (_e, mode) => setSidebarMode(mode));
 ipcMain.handle('cycle-theme-mode', () => cycleThemeMode());
 ipcMain.handle('toggle-immersive', () => toggleImmersive());
-ipcMain.handle('reload-page', () => { if (contentView) contentView.webContents.reload(); });
+ipcMain.handle('reload-page', () => reloadActivePage());
 ipcMain.handle('clear-cache', () => clearCacheAndReload());
-ipcMain.handle('go-home', () => { if (contentView) contentView.webContents.loadFile(homeFile); });
+ipcMain.handle('go-home', () => toggleHomeAndTavern());
+ipcMain.handle('open-tavern', (_e, srv) => openOrResumeTavern(srv));
+ipcMain.handle('resume-tavern', () => {
+  if (hasLiveTavern()) {
+    setActiveView('tavern');
+    return { success: true };
+  }
+  return { success: false };
+});
+ipcMain.handle('get-running-tavern', () => (hasLiveTavern() ? { ...activeTavern } : null));
+ipcMain.handle('close-tavern-if-matches', (_e, srv) => {
+  if (!hasLiveTavern() || !srv) return { closed: false };
+  const targetUrl = normalizeTavernUrl(srv.url);
+  if ((srv.id && activeTavern.id === srv.id) || (targetUrl && activeTavern.url === targetUrl)) {
+    destroyTavernView();
+    return { closed: true };
+  }
+  return { closed: false };
+});
+ipcMain.handle('update-tavern-meta', (_e, srv) => {
+  if (!hasLiveTavern() || !srv) return { updated: false };
+  const targetUrl = normalizeTavernUrl(srv.url);
+  if (srv.id && activeTavern.id === srv.id) {
+    if (targetUrl && targetUrl !== activeTavern.url) {
+      // 用户修改了正在运行的酒馆链接，关闭旧地址后台会话以便下次加载新链接
+      destroyTavernView();
+      return { updated: true, closedOld: true };
+    }
+    activeTavern.name = srv.name || activeTavern.name;
+    syncRunningViewState();
+    return { updated: true };
+  }
+  return { updated: false };
+});
 ipcMain.handle('hide-to-tray', () => { if (mainWindow) mainWindow.hide(); });
 ipcMain.handle('quit-app', () => { isQuitting = true; app.quit(); });
 ipcMain.handle('toggle-always-on-top', () => toggleAlwaysOnTop());
 ipcMain.handle('set-opacity', (_e, val) => applyOpacity(val));
-ipcMain.handle('zoom-delta', (_e, delta) => {
-  if (!contentView) return 1.0;
-  return applyZoom(contentView.webContents, contentView.webContents.getZoomFactor() + delta);
-});
-ipcMain.handle('zoom-reset', () => {
-  if (!contentView) return 1.0;
-  return applyZoom(contentView.webContents, 1.0);
-});
+ipcMain.handle('zoom-delta', (_e, delta) => applyZoom(getCurrentZoomFactor() + delta));
+ipcMain.handle('zoom-reset', () => applyZoom(1.0));
 ipcMain.handle('check-update', () => checkForUpdates());
 
 ipcMain.handle('select-app-icon', async () => {

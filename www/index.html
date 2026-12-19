@@ -241,6 +241,28 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .running-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      color: #137333;
+      background: #e6f4ea;
+      padding: 1px 8px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+    .running-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #1e8e3e;
+      display: inline-block;
     }
     .server-url {
       font-size: 12px;
@@ -410,7 +432,7 @@
       <p class="sub-hint" id="sub-hint">准备好了就推门进去吧</p>
 
       <button class="enter-btn" id="btn-enter" type="button">
-        <span>进入酒馆</span>
+        <span id="btn-enter-text">进入酒馆</span>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="5" y1="12" x2="19" y2="12"/>
           <polyline points="12 5 19 12 12 19"/>
@@ -418,6 +440,7 @@
       </button>
 
       <div class="secondary-links">
+        <button class="ghost-link" id="btn-switch-server" type="button" style="display:none;">切换酒馆</button>
         <button class="ghost-link" id="btn-manage" type="button">管理酒馆</button>
         <button class="ghost-link" id="btn-add-quick" type="button">+ 添加酒馆</button>
       </div>
@@ -492,10 +515,29 @@
     const KEY_SERVERS = 'st-mobile-servers';
     const KEY_LAST = 'st-mobile-last-server';
     const KEY_AUTO = 'st-mobile-auto-connect';
+    const homeBridge = window.mellowHome || null;
 
     let servers = [];
     let lastServerId = '';
     let editingId = '';
+    let runningTavern = null;
+
+    function sameUrl(a, b) {
+      if (!a || !b) return false;
+      return String(a).trim().replace(/\/$/, '') === String(b).trim().replace(/\/$/, '');
+    }
+
+    function isServerRunning(srv) {
+      if (!srv || !runningTavern || !runningTavern.url) return false;
+      return (runningTavern.id && srv.id === runningTavern.id && sameUrl(srv.url, runningTavern.url)) ||
+        sameUrl(srv.url, runningTavern.url);
+    }
+
+    function closeAllDialogs() {
+      document.querySelectorAll('dialog').forEach((dlg) => {
+        if (dlg.open) dlg.close();
+      });
+    }
 
     function loadState() {
       try {
@@ -517,6 +559,20 @@
 
     function updateSubHint() {
       const el = document.getElementById('sub-hint');
+      const btnText = document.getElementById('btn-enter-text');
+      const switchBtn = document.getElementById('btn-switch-server');
+
+      if (runningTavern && runningTavern.url) {
+        const matched = servers.find(isServerRunning);
+        const displayName = (matched && matched.name) || runningTavern.name || runningTavern.url;
+        el.textContent = `正在后台保持运行：${displayName}`;
+        btnText.textContent = '回到酒馆';
+        switchBtn.style.display = servers.length > 1 ? 'inline-block' : 'none';
+        return;
+      }
+
+      btnText.textContent = '进入酒馆';
+      switchBtn.style.display = 'none';
       if (servers.length === 0) {
         el.textContent = '还没有添加酒馆，点击下方按钮添加吧';
       } else if (servers.length === 1) {
@@ -547,20 +603,35 @@
       lastServerId = srv.id;
       localStorage.setItem(KEY_LAST, srv.id);
       saveServers();
-      window.location.assign(srv.url);
+      closeAllDialogs();
+      if (homeBridge && typeof homeBridge.openTavern === 'function') {
+        homeBridge.openTavern({ id: srv.id, name: srv.name, url: srv.url });
+      } else {
+        window.location.assign(srv.url);
+      }
     }
 
     function escapeHtml(s) {
       return String(s || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
     }
 
+    function renderRunningTag(srv) {
+      if (!isServerRunning(srv)) return '';
+      return `<span class="running-badge"><span class="running-dot"></span>运行中</span>`;
+    }
+
     function renderPicker() {
       const list = document.getElementById('picker-list');
-      const sorted = [...servers].sort((a, b) => (a.id === lastServerId ? -1 : b.id === lastServerId ? 1 : (b.lastUsed || 0) - (a.lastUsed || 0)));
+      const sorted = [...servers].sort((a, b) => {
+        const aRun = isServerRunning(a) ? 1 : 0;
+        const bRun = isServerRunning(b) ? 1 : 0;
+        if (aRun !== bRun) return bRun - aRun;
+        return a.id === lastServerId ? -1 : b.id === lastServerId ? 1 : (b.lastUsed || 0) - (a.lastUsed || 0);
+      });
       list.innerHTML = sorted.map(s => `
         <div class="server-item">
           <button class="server-main" type="button" data-pick="${escapeHtml(s.id)}">
-            <span class="server-name">${escapeHtml(s.name)}</span>
+            <span class="server-name">${escapeHtml(s.name)}${renderRunningTag(s)}</span>
             <span class="server-url">${escapeHtml(s.url)}</span>
           </button>
         </div>
@@ -576,7 +647,7 @@
       list.innerHTML = servers.map(s => `
         <div class="server-item">
           <button class="server-main" type="button" data-pick="${escapeHtml(s.id)}">
-            <span class="server-name">${escapeHtml(s.name)}</span>
+            <span class="server-name">${escapeHtml(s.name)}${renderRunningTag(s)}</span>
             <span class="server-url">${escapeHtml(s.url)}</span>
           </button>
           <div class="server-ops">
@@ -598,6 +669,10 @@
     }
 
     document.getElementById('btn-enter').addEventListener('click', () => {
+      if (runningTavern && runningTavern.url && homeBridge && typeof homeBridge.resumeTavern === 'function') {
+        homeBridge.resumeTavern();
+        return;
+      }
       if (servers.length === 0) {
         openEdit(null);
       } else if (servers.length === 1) {
@@ -606,6 +681,11 @@
         renderPicker();
         document.getElementById('picker-dialog').showModal();
       }
+    });
+
+    document.getElementById('btn-switch-server').addEventListener('click', () => {
+      renderPicker();
+      document.getElementById('picker-dialog').showModal();
     });
 
     document.getElementById('btn-manage').addEventListener('click', () => {
@@ -642,9 +722,13 @@
       }
       const del = e.target.closest('[data-del]');
       if (del) {
+        const removed = servers.find(s => s.id === del.dataset.del);
         servers = servers.filter(s => s.id !== del.dataset.del);
         if (lastServerId === del.dataset.del) lastServerId = '';
         saveServers();
+        if (removed && homeBridge && typeof homeBridge.closeTavernIfMatches === 'function') {
+          homeBridge.closeTavernIfMatches({ id: removed.id, url: removed.url });
+        }
         renderManage();
       }
     });
@@ -659,6 +743,9 @@
         const name = nameInput || new URL(url).host;
         if (editingId) {
           servers = servers.map(s => s.id === editingId ? { ...s, name, url } : s);
+          if (homeBridge && typeof homeBridge.updateTavernMeta === 'function') {
+            homeBridge.updateTavernMeta({ id: editingId, name, url });
+          }
         } else {
           const id = (crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now());
           servers.push({ id, name, url, lastUsed: 0 });
@@ -684,7 +771,23 @@
       });
     });
 
+    function applyRunningState(st) {
+      runningTavern = (st && st.url) ? st : null;
+      updateSubHint();
+      if (document.getElementById('picker-dialog').open) renderPicker();
+      if (document.getElementById('manage-dialog').open) renderManage();
+    }
+
     loadState();
+
+    if (homeBridge) {
+      if (typeof homeBridge.onRunningTavernState === 'function') {
+        homeBridge.onRunningTavernState(applyRunningState);
+      }
+      if (typeof homeBridge.getRunningTavern === 'function') {
+        homeBridge.getRunningTavern().then(applyRunningState).catch(() => {});
+      }
+    }
   </script>
 </body>
 </html>

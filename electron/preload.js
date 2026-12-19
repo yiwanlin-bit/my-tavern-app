@@ -1,4 +1,15 @@
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge } = require('electron');
+
+if (window.location.protocol === 'file:') {
+  contextBridge.exposeInMainWorld('mellowHome', {
+    openTavern: (srv) => ipcRenderer.invoke('open-tavern', srv),
+    resumeTavern: () => ipcRenderer.invoke('resume-tavern'),
+    getRunningTavern: () => ipcRenderer.invoke('get-running-tavern'),
+    closeTavernIfMatches: (srv) => ipcRenderer.invoke('close-tavern-if-matches', srv),
+    updateTavernMeta: (srv) => ipcRenderer.invoke('update-tavern-meta', srv),
+    onRunningTavernState: (cb) => ipcRenderer.on('running-tavern-state', (_e, data) => cb(data))
+  });
+}
 
 // Ctrl + 滚轮缩放
 window.addEventListener('wheel', (e) => {
