@@ -196,11 +196,17 @@ function setSidebarMode(nextMode) {
 
   sendToShell('sidebar-mode-changed', sidebarMode);
   layoutContentView();
+  if (sidebarMode !== 'closed') setTimeout(samplePageColorAndSync, 120);
   return sidebarMode;
 }
 
 // 仅在页面加载/切换时采样一次，不做定时轮询，省内存不掉帧
 let sampleLock = false;
+let sampleTimers = [];
+function scheduleThemeSampleBurst() {
+  sampleTimers.forEach(t => clearTimeout(t));
+  sampleTimers = [300, 1200, 2600, 4500].map(ms => setTimeout(samplePageColorAndSync, ms));
+}
 async function samplePageColorAndSync() {
   if (sampleLock || !mainWindow || mainWindow.isDestroyed() || !contentView) return;
   if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
@@ -748,11 +754,11 @@ function createWindow() {
   cwc.on('did-finish-load', () => {
     const latest = loadConfig();
     if (latest.zoomFactor) cwc.setZoomFactor(latest.zoomFactor);
-    setTimeout(samplePageColorAndSync, 220);
+    scheduleThemeSampleBurst();
   });
 
   cwc.on('did-navigate', () => {
-    setTimeout(samplePageColorAndSync, 350);
+    scheduleThemeSampleBurst();
   });
 
   // 点击右上角 × 弹出 Gemini 温柔风确认框：最小化到系统托盘 / 直接退出
