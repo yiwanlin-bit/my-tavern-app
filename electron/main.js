@@ -678,6 +678,10 @@ function createTray() {
 
 function createWindow() {
   const cfg = loadConfig();
+  if (cfg.builtInIconRev !== '1.5.3') {
+    cfg.customAppIcon = null;
+    saveConfig({ customAppIcon: null, builtInIconRev: '1.5.3' });
+  }
   const iconToUse = (cfg.customAppIcon && fs.existsSync(cfg.customAppIcon))
     ? cfg.customAppIcon
     : (fs.existsSync(defaultIconIco) ? defaultIconIco : defaultIconPng);
